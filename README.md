@@ -3,6 +3,8 @@
 A small 3D game for the browser: plug six coloured cables into the matching holes. Every cable you
 connect adds a layer to the music.
 
+### [▶ Play in browser](https://blood-patch-six.tino-works.workers.dev/)
+
 ![The desk: a mixer board with six coloured cables, and a black box with six holes](docs/screenshot.jpg)
 
 Written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly. There are no
