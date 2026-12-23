@@ -86,8 +86,9 @@ priv fn Mesh.screw(mut m: Mesh, r: f32, spin: f32) {
 }
 
 /// Fluted knob on a skirt with an aluminium cap and a pointer line.
-priv fn Mesh.knob(mut m: Mesh, turn: f32) {
-    m.placed(math.Transform.from_rotation_y(turn)) { mut m =>
+pub fn knob() -> Mesh {
+    let m = Mesh.new()
+    m.placed(math.Transform.IDENTITY) { mut m =>
         m.ink = black_plastic()
         m.lathe([v2(0.80, 0.0), v2(0.80, 0.10), v2(0.76, 0.16), v2(0.67, 0.20)], 48)
         m.sheet(144, 10) { u, v =>
@@ -100,19 +101,56 @@ priv fn Mesh.knob(mut m: Mesh, turn: f32) {
         m.lathe([v2(0.50, 1.06), v2(0.49, 1.09), v2(0.46, 1.105), v2(0.0, 1.09)], 48)
         m.ink = paint(0xf4f1e8, 0.45, 0.0, PLAIN)
         m.placed(shift(0.0, 0.42, -0.655)) { mut m => m.block(0.035, 0.56, 0.05, 0.02, 0.01) }
-        m.placed(shift(0.0, 1.075, -0.36)) { mut m => m.block(0.035, 0.05, 0.17, 0.02, 0.01) }
+        m.ink = black_plastic()
+        m.placed(shift(0.0, 1.075, -0.29)) { mut m => m.block(0.055, 0.05, 0.20, 0.02, 0.01) }
     }
+    move m
 }
 
-/// Bat-handle toggle switch.
-priv fn Mesh.toggle(mut m: Mesh, lean: f32) {
+/// The fixed part of a bat-handle toggle switch.
+priv fn Mesh.toggle(mut m: Mesh) {
     m.ink = paint(0xc9cacd, 0.26, 1.0, PLAIN)
     m.prism(6, 0.40, 0.0, 0.14, 0.04, 0.22)
     m.ink = chrome()
     m.lathe([v2(0.25, 0.10), v2(0.27, 0.16), v2(0.24, 0.20), v2(0.27, 0.24), v2(0.24, 0.28), v2(0.26, 0.34), v2(0.17, 0.40), v2(0.0, 0.41)], 28)
-    m.placed(shift(0.0, 0.30, 0.0).mul(math.Transform.from_rotation_x(lean))) { mut m =>
-        m.lathe([v2(0.085, 0.0), v2(0.10, 0.35), v2(0.15, 0.80), v2(0.155, 0.90), v2(0.12, 0.98), v2(0.06, 1.02), v2(0.0, 1.03)], 24)
-    }
+}
+
+/// The handle itself, short enough to leave the knob's name readable, pivoting at its foot.
+pub fn lever() -> Mesh {
+    let m = Mesh.new()
+    m.ink = chrome()
+    m.lathe([v2(0.085, 0.0), v2(0.10, 0.20), v2(0.14, 0.40), v2(0.145, 0.46), v2(0.115, 0.525), v2(0.06, 0.555), v2(0.0, 0.56)], 24)
+    move m
+}
+
+/// The power switch's rocker, marked I and O, pivoting about its middle.
+pub fn rocker() -> Mesh {
+    let m = Mesh.new()
+    m.ink = paint(0x26272a, 0.30, 0.0, PLAIN)
+    m.block(0.37, 0.22, 0.68, 0.06, 0.05)
+    m.ink = paint(0xf4f1e8, 0.5, 0.0, PLAIN)
+    m.placed(shift(0.0, 0.205, -0.38)) { mut m => m.block(0.03, 0.02, 0.13, 0.01, 0.004) }
+    m.placed(shift(0.0, 0.218, 0.38)) { mut m => m.lathe([v2(0.125, 0.0), v2(0.125, 0.008), v2(0.078, 0.008), v2(0.078, 0.0)], 28) }
+    move m
+}
+
+/// The A/B slide's grip, ribbed for a fingertip.
+pub fn slider() -> Mesh {
+    let m = Mesh.new()
+    m.ink = black_plastic()
+    m.placed(shift(0.0, 0.06, 0.0)) { mut m => m.block(0.17, 0.32, 0.15, 0.04, 0.03) }
+    m.ink = paint(0xf4f1e8, 0.5, 0.0, PLAIN)
+    m.placed(shift(0.0, 0.36, 0.0)) { mut m => m.block(0.018, 0.03, 0.10, 0.008, 0.004) }
+    move m
+}
+
+/// The mute button's cap, lit from inside through lamp channel 7.
+pub fn button() -> Mesh {
+    let m = Mesh.new()
+    m.ink = paint(0xffffff, 0.34, 0.0, LED)
+    m.ink.r = 7.0
+    m.lathe([v2(0.25, 0.0), v2(0.25, 0.28), v2(0.242, 0.312), v2(0.222, 0.335), v2(0.18, 0.352), v2(0.10, 0.362), v2(0.0, 0.365)], 32)
+    move m
 }
 
 priv fn Mesh.lamp(mut m: Mesh, r: f32, channel: f32) {
@@ -179,12 +217,9 @@ pub fn board() -> Mesh {
         for i in 0u64..CABLES {
             m.placed(shift(column(i, BOARD_PITCH), 0.0, BOARD_JACK_V)) { mut m => m.elbow(HUES[i]) }
         }
-        let turns: [f32; 5] = [0.7, -0.5, 1.6, -1.9, 0.2]
-        for i in 0u64..5 {
-            m.placed(shift(column(i, BOARD_PITCH), 0.0, -3.95)) { mut m => m.knob(turns[i]) }
-            if i < 4 {
-                m.placed(shift(column(i, BOARD_PITCH), 0.0, -1.95)) { mut m => m.toggle(0.42) }
-            }
+        // Knobs and switch handles move, so they are separate models.
+        for i in 0u64..4 {
+            m.placed(shift(column(i, BOARD_PITCH), 0.0, SWITCH_V)) { mut m => m.toggle() }
         }
         // Slide switch under the fifth knob.
         m.placed(shift(column(4, BOARD_PITCH), 0.0, -1.95)) { mut m =>
@@ -192,25 +227,18 @@ pub fn board() -> Mesh {
             m.block(0.62, 0.05, 0.30, 0.05, 0.02)
             m.ink = black_plastic()
             m.placed(shift(0.0, 0.04, 0.0)) { mut m => m.block(0.46, 0.05, 0.17, 0.04, 0.02) }
-            m.placed(shift(0.2, 0.06, 0.0)) { mut m => m.block(0.17, 0.36, 0.15, 0.04, 0.04) }
         }
         // Power rocker.
-        m.placed(shift(column(5, BOARD_PITCH), 0.0, -3.9)) { mut m =>
+        m.placed(shift(column(5, BOARD_PITCH), 0.0, POWER_V)) { mut m =>
             m.ink = black_plastic()
             m.block(0.52, 0.14, 0.86, 0.10, 0.05)
-            m.placed(shift(0.0, 0.10, 0.0).mul(math.Transform.from_rotation_x(-0.17))) { mut m =>
-                m.ink = paint(0x26272a, 0.30, 0.0, PLAIN)
-                m.block(0.37, 0.22, 0.68, 0.06, 0.05)
-                m.ink = paint(0xf4f1e8, 0.5, 0.0, PLAIN)
-                m.placed(shift(0.0, 0.205, -0.38)) { mut m => m.block(0.03, 0.02, 0.13, 0.01, 0.004) }
-            }
         }
         m.placed(shift(column(5, BOARD_PITCH) - 0.42, 0.0, -1.95)) { mut m => m.lamp(0.13, 6.0) }
-        m.placed(shift(column(5, BOARD_PITCH) + 0.36, 0.0, -1.95)) { mut m =>
+        m.placed(shift(column(5, BOARD_PITCH) + MUTE_X, 0.0, SWITCH_V)) { mut m =>
             m.ink = satin()
             m.lathe([v2(0.36, 0.0), v2(0.36, 0.12), v2(0.32, 0.17), v2(0.27, 0.17), v2(0.27, 0.05)], 32)
-            m.ink = paint(0xb8331f, 0.34, 0.0, PLAIN)
-            m.lathe([v2(0.25, 0.05), v2(0.25, 0.27), v2(0.22, 0.32), v2(0.0, 0.34)], 32)
+            m.ink = black_plastic()
+            m.lathe([v2(0.27, 0.02), v2(0.0, 0.02)], 24)
         }
         for k in 0u32..4 {
             let sx: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }

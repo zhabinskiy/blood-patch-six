@@ -28,6 +28,10 @@
   #fps::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: #9a9086; }
   #fps[data-level=good]::before { background: #4fd06a; } #fps[data-level=fair]::before { background: #ffc23d; } #fps[data-level=poor]::before { background: #ff5b4a; }
   #rest { opacity: .7; }
+  #author { position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); display: flex; align-items: center; gap: 7px;
+    height: 32px; padding: 0 12px 0 8px; border-radius: 6px; background: rgb(20 14 10 / .72); color: inherit; font-size: 13px; text-decoration: none; }
+  #author:focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
+  #author img { width: 20px; height: 20px; border-radius: 50%; display: block; }
   #more { margin-top: 6px; padding: 10px 12px; border-radius: 6px; background: rgb(20 14 10 / .85); min-width: 230px; }
   #more p { margin: 0 0 8px; white-space: pre-line; }
   #done { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); display: flex; align-items: center; gap: 18px; padding: 10px 10px 10px 20px;
@@ -58,6 +62,7 @@
   <button id="fps" type="button" aria-expanded="false" title="Show performance details"><span id="rate">… fps</span> <span id="rest"></span></button>
   <div id="more" hidden><p id="detail"></p><p id="audio"></p><button id="test" type="button">Play test sound</button> <span id="tested"></span></div>
 </div>
+<a id="author" href="https://tino.works" target="_blank" rel="noopener" title="tino.works"><img src="/*AUTHOR*/" alt="" draggable="false">Author</a>
 <div id="done" hidden><span id="time"></span><button id="again" type="button">Play again</button></div>
 <div id="load">Setting up the desk…</div>
 <script type="module">

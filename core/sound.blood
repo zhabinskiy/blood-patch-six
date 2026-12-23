@@ -18,7 +18,17 @@ pub const SFX_PULL: u32 = 11
 /// Three landings on the mat.
 pub const SFX_DROP: u32 = 12
 pub const SFX_WIN: u32 = 15
-pub const SFX_COUNT: u32 = 16
+/// The board's controls: a notch, an end stop, and a switch each way.
+pub const SFX_TICK: u32 = 16
+pub const SFX_STOP: u32 = 17
+pub const SFX_ON: u32 = 18
+pub const SFX_OFF: u32 = 19
+/// The power rocker, and the mute button going in and coming back.
+pub const SFX_ROCKER: u32 = 20
+pub const SFX_PUSH: u32 = 21
+pub const SFX_SPRING: u32 = 22
+pub const SFX_SLIDE: u32 = 23
+pub const SFX_COUNT: u32 = 24
 
 /// D minor ninth, low to high: seat `i` rings degree `i`.
 priv const SEAT_HZ: [f64; 6] = [293.665, 349.228, 440.0, 523.251, 659.255, 880.0]
@@ -91,6 +101,48 @@ pub fn effect(id: u32) -> Vec<f32> {
             t.sub_lock(at_ms(560.0), 110.0, 73.4, 700.0, 0.5)
             t.add_early_reflections(0.3)
         }
+        16 => {
+            // A steel detent ball under a hollow plastic knob.
+            t.strike(0, .Metal, 3520.0, 16.0, 0.45, 0.0, 0.20)
+            t.strike(0, .Wood, 940.0, 26.0, 0.6, 0.0, 0.34)
+            t.tap(0, 310.0, 0.7, 24.0, 0.3, 0.0, 0.16)
+        }
+        17 => {
+            t.strike(0, .Wood, 236.0, 80.0, 0.5, 0.0, 0.62)
+            t.strike(0, .Metal, 1046.5, 46.0, 0.4, 0.0, 0.16)
+            t.tap(0, 132.0, 0.6, 70.0, 0.35, 0.0, 0.40)
+        }
+        18 | 19 => {
+            // The spring loads, then throws the handle over.
+            let up = id == SFX_ON
+            t.strike(0, .Metal, if up { 1975.5 } else { 1760.0 }, 26.0, 0.5, 0.0, 0.16)
+            t.strike(at_ms(24.0), .Metal, if up { 2637.0 } else { 1975.5 }, 62.0, 0.85, 0.0, 0.42)
+            t.strike(at_ms(24.0), .Wood, if up { 392.0 } else { 311.1 }, 66.0, 0.55, 0.0, 0.55)
+            t.tap(at_ms(25.0), 172.0, 0.6, 60.0, 0.4, 0.0, 0.42)
+        }
+        20 => {
+            // A heavy mains switch: the rocker's slap, then its contacts and the case behind them.
+            t.strike(0, .Wood, 420.0, 40.0, 0.5, 0.0, 0.30)
+            t.strike(at_ms(17.0), .Metal, 1318.5, 70.0, 0.8, 0.0, 0.40)
+            t.strike(at_ms(17.0), .Wood, 185.0, 110.0, 0.55, 0.0, 0.72)
+            t.tap(at_ms(18.0), 104.0, 0.6, 100.0, 0.4, 0.0, 0.62)
+        }
+        21 => {
+            t.strike(0, .Wood, 350.0, 44.0, 0.55, 0.0, 0.46)
+            t.strike(at_ms(8.0), .Metal, 1864.7, 34.0, 0.6, 0.0, 0.26)
+            t.tap(at_ms(8.0), 190.0, 0.6, 46.0, 0.35, 0.0, 0.34)
+        }
+        22 => {
+            t.strike(0, .Metal, 2349.3, 28.0, 0.5, 0.0, 0.18)
+            t.strike(at_ms(3.0), .Wood, 520.0, 34.0, 0.5, 0.0, 0.34)
+        }
+        23 => {
+            // Plastic along its track, then home against the end.
+            t.friction(0, 46.0, 2100.0, 3300.0, 0.0, 0.0, 0.16)
+            t.strike(at_ms(44.0), .Wood, 610.0, 44.0, 0.6, 0.0, 0.50)
+            t.strike(at_ms(44.0), .Metal, 2093.0, 40.0, 0.6, 0.0, 0.24)
+            t.tap(at_ms(45.0), 220.0, 0.6, 44.0, 0.35, 0.0, 0.30)
+        }
         _ => {
             // Seating: latch click, the body of the box, then the note it wakes up.
             let hz = SEAT_HZ[(id - SFX_SEAT).to_u64()]
@@ -102,6 +154,24 @@ pub fn effect(id: u32) -> Vec<f32> {
             t.strike(at_ms(10.0), .Bell, hz, 1300.0, 0.45, 0.0, 0.17)
             t.chime(at_ms(10.0), hz, 1100.0, 0.25, 0.0, 0.10)
             t.add_early_reflections(0.16)
+        }
+    }
+    move t.samples
+}
+
+/// A dark, dense room for the board's DECAY knob: noise that thins and dulls as it dies away.
+pub fn room() -> Vec<f32> {
+    let t = audio.sfx.Track.new(at_ms(2200.0), audio.SR)
+    let sr = t.sample_rate.to_f64()
+    let n = t.samples.len() / 2
+    for side in 0u64..2 {
+        let low: f64 = 0.0
+        for i in 0..n {
+            let x = i.to_f64() / sr
+            let open = 0.10 + 0.55 * std.f64.exp(-x * 5.0)
+            low += (t.white_noise() - low) * open
+            let swell = std.f64.min(1.0, x * 90.0)
+            t.samples[i * 2 + side] = (low * swell * std.f64.exp(-x * 3.6) * 0.5).to_f32()
         }
     }
     move t.samples

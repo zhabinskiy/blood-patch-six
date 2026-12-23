@@ -1,0 +1,277 @@
+/// The board's controls: five knobs, an on/off switch for each of the first four, power, mute, and
+/// a slide that swaps between two setups of the knobs and switches.
+namespace patchbay
+
+pub const KNOBS: u64 = 5
+/// Knobs first (gain, drive, tone, decay, level), then their switches, then the two buttons and the A/B slide.
+pub const POWER: u64 = 9
+pub const MUTE: u64 = 10
+pub const SLIDE: u64 = 11
+pub const DIALS: u64 = 12
+/// The first so many controls belong to a setup; power, mute and the slide itself do not.
+pub const SETUP: u64 = 9
+
+/// Where every control starts. Here the board leaves the music exactly as it was recorded.
+pub const DIAL_REST: [f32; 12] = [0.5, 0.0, 0.5, 0.0, 0.7, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
+/// What B holds until the player changes it: dark, driven and full of echo.
+pub const SETUP_B: [f32; 9] = [0.58, 0.62, 0.30, 0.66, 0.74, 1.0, 1.0, 1.0, 1.0]
+
+pub const KNOB_V: f32 = -3.95
+pub const SWITCH_V: f32 = -1.95
+/// A knob's whole sweep, matching the printed scale: three quarters of a turn.
+priv const SWEEP: f32 = 4.712389
+/// Clicks felt from one end to the other.
+priv const NOTCHES: f32 = 30.0
+/// Pointer travel, in half window heights, for the whole sweep.
+priv const THROW: f32 = 0.56
+priv const TWIST: motion.Spring = motion.Spring { duration: 0.09, bounce: 0.0 }
+priv const FLIP: motion.Spring = motion.Spring { duration: 0.15, bounce: 0.35 }
+/// Stiff and quick, with the least rebound off the stop.
+priv const PRESS: motion.Spring = motion.Spring { duration: 0.10, bounce: 0.22 }
+/// Knobs turning themselves to a stored setup: slow enough to watch.
+priv const RECALL: motion.Spring = motion.Spring { duration: 0.42, bounce: 0.14 }
+priv const RECALL_TIME: f32 = 0.75
+priv const LIT: motion.Spring = motion.Spring { duration: 0.22, bounce: 0.0 }
+
+@derive(Copy)
+pub struct Dial {
+    /// Setting, 0..1.
+    pub at: f32
+    /// Where the hand has it, before the middle notch pulls it in.
+    raw: f32
+    /// What is drawn, trailing the setting.
+    pub shown: motion.Value
+    pub warm: motion.Value
+}
+
+pub fn Dial.new(i: u64) -> Dial {
+    let v = DIAL_REST[i]
+    Dial { at: v, raw: v, shown: motion.rest(v), warm: motion.rest(0.0) }
+}
+
+/// The control's socket: y out of the panel.
+pub fn dial_seat(i: u64) -> math.Transform {
+    let v = if i < KNOBS { KNOB_V } else if i == POWER { POWER_V } else { SWITCH_V }
+    panel_frame().mul(math.Transform.from_translation(math.Vec3.new(dial_x(i), 0.0, v)))
+}
+
+pub const POWER_V: f32 = -3.9
+pub const MUTE_X: f32 = 0.36
+
+pub fn dial_x(i: u64) -> f32 {
+    if i < POWER { column(i % KNOBS, BOARD_PITCH) } else if i == SLIDE { column(4, BOARD_PITCH) } else if i == POWER { column(5, BOARD_PITCH) } else { column(5, BOARD_PITCH) + MUTE_X }
+}
+
+/// How far a control sits from its socket: a held button goes past where it will rest.
+priv fn Game.dial_goal(g: Game, i: u64) -> f32 {
+    let at = g.dials[i].at
+    let held = g.pressed is .Some(p) && p == i
+    if i == POWER && held { at * 1.5 - 0.25 } else if i == MUTE { if held { 1.0 } else { at * 0.58 } } else { at }
+}
+
+/// The moving part, turned or tipped to its setting. Up is halfway round; a switch tips toward ON.
+pub fn dial_frame(i: u64, at: f32) -> math.Transform {
+    let move_ = if i < KNOBS {
+        math.Transform.from_rotation_y((0.5 - at) * SWEEP)
+    } else if i == POWER {
+        // The far end is ON, and is down while the board is on.
+        math.Transform.from_translation(math.Vec3.new(0.0, 0.10, 0.0)).mul(math.Transform.from_rotation_x(0.25 - 0.50 * at))
+    } else if i == SLIDE {
+        math.Transform.from_translation(math.Vec3.new(-0.2 + 0.4 * at, 0.0, 0.0))
+    } else if i == MUTE {
+        math.Transform.from_translation(math.Vec3.new(0.0, -0.21 * at, 0.0))
+    } else {
+        math.Transform.from_translation(math.Vec3.new(0.0, 0.30, 0.0)).mul(math.Transform.from_rotation_x(0.36 - 0.72 * at))
+    }
+    dial_seat(i).mul(move_)
+}
+
+/// Gain and tone catch lightly in the middle, where they do nothing.
+priv fn has_middle(i: u64) -> bool { i == 0 || i == 2 }
+
+/// The control under a ray, if any. `reach` widens the target for fingers.
+pub fn dial_under(ray: math.Ray, reach: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score: f32 = 1.0
+    let far = ray.at(160.0)
+    for i in 0u64..DIALS {
+        let seat = dial_seat(i)
+        let foot = if i == POWER { math.Vec3.new(0.0, 0.3, -0.5) } else if i == SLIDE { math.Vec3.new(-0.35, 0.2, 0.0) } else { math.Vec3.ZERO }
+        let top = if i == POWER { math.Vec3.new(0.0, 0.3, 0.5) } else if i == SLIDE { math.Vec3.new(0.35, 0.2, 0.0) } else if i == MUTE { math.Vec3.new(0.0, 0.3, 0.0) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+        let near = math.closest_seg_seg(ray.origin, far, seat.transform_point3(foot), seat.transform_point3(top))
+        let size: f32 = if i < KNOBS { 0.80 } else if i == POWER { 0.52 } else { 0.42 }
+        let d = near.point_a.distance(near.point_b) / (size + reach * 0.35)
+        if d < score {
+            score = d
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn Game.dial_cue(mut g: Game, i: u64, sfx: u32, gain: f32, rate: f32) { g.cue(sfx, gain, dial_x(i), rate) }
+
+/// Turns knob `i` by a share of its sweep: a tick at every notch, a knock at either end.
+pub fn Game.turn(mut g: Game, i: u64, by: f32) {
+    let d = g.dials[i]
+    let was = d.at
+    d.raw = std.f32.clamp(d.raw + by, 0.0, 1.0)
+    d.at = if has_middle(i) && (d.raw - 0.5).abs() < 0.022 { 0.5 } else { d.raw }
+    g.dials[i] = d
+    if d.at == was { return }
+    let caught = has_middle(i) && d.at == 0.5
+    if d.at == 0.0 || d.at == 1.0 {
+        g.dial_cue(i, SFX_STOP, 0.8, if d.at == 0.0 { 0.94 } else { 1.06 })
+    } else if caught {
+        g.dial_cue(i, SFX_TICK, 0.85, 0.8)
+    } else if (d.at * NOTCHES).floor() != (was * NOTCHES).floor() {
+        let loose = 0.97 + 0.06 * g.random()
+        g.dial_cue(i, SFX_TICK, 0.5, (0.88 + 0.28 * d.at) * loose)
+    }
+}
+
+pub fn Game.flip(mut g: Game, i: u64) {
+    let d = g.dials[i]
+    d.at = 1.0 - d.at
+    d.raw = d.at
+    g.dials[i] = d
+    let sfx = if i == SLIDE { SFX_SLIDE } else if i == POWER { SFX_ROCKER } else if i == MUTE { SFX_PUSH } else if d.at > 0.5 { SFX_ON } else { SFX_OFF }
+    g.dial_cue(i, sfx, 0.8, if i == POWER && d.at < 0.5 { 0.86 } else if i == SLIDE && d.at < 0.5 { 0.93 } else { 1.0 })
+    if i == SLIDE { g.swap_setup() }
+}
+
+/// Puts the setup in use away and brings the other one out.
+priv fn Game.swap_setup(mut g: Game) {
+    for i in 0u64..SETUP {
+        let d = g.dials[i]
+        let next = g.stored[i]
+        g.stored[i] = d.at
+        d.at = next
+        d.raw = next
+        g.dials[i] = d
+    }
+    g.recall_t = 0.0
+}
+
+/// Back to where the control started.
+priv fn Game.dial_home(mut g: Game, i: u64) {
+    let d = g.dials[i]
+    if d.at != DIAL_REST[i] { g.dial_cue(i, SFX_STOP, 0.7, 1.15) }
+    d.at = DIAL_REST[i]
+    d.raw = d.at
+    g.dials[i] = d
+}
+
+/// Press on a control: a switch flips, a knob is taken in hand, a second quick press resets it.
+pub fn Game.dial_press(mut g: Game, i: u64) {
+    if i >= KNOBS {
+        g.flip(i)
+        g.pressed = .Some(i)
+        return
+    }
+    if g.tapped is .Some(t) && t == i && g.time - g.tapped_t < 0.40 {
+        g.tapped = .None
+        g.dial_home(i)
+        return
+    }
+    let d = g.dials[i]
+    d.raw = d.at
+    g.dials[i] = d
+    g.turning = .Some(i)
+    g.gripped = false
+}
+
+/// Pointer movement while a knob is in hand: up or right is more.
+pub fn Game.dial_drag(mut g: Game, dx: f32, dy: f32) {
+    let .Some(i) = g.turning else { return }
+    // The first move only says where the hand is: a finger's aim jumps as it starts to drag.
+    if g.gripped { g.turn(i, (dx * g.aspect + dy) / THROW) }
+    g.gripped = true
+}
+
+pub fn Game.dial_release(mut g: Game) {
+    if g.pressed is .Some(p) {
+        // The push button springs back: a little way when it latches, all the way when it lets go.
+        if p == MUTE { g.dial_cue(p, SFX_SPRING, 0.7, if g.dials[p].at > 0.5 { 0.94 } else { 1.06 }) }
+        g.pressed = .None
+    }
+    let .Some(i) = g.turning else { return }
+    g.turning = .None
+    g.tapped = if g.travel < 0.02 { .Some(i) } else { .None }
+    g.tapped_t = g.time
+}
+
+/// A cable lying right under the pointer comes before the control behind it.
+pub fn Game.dial_in_reach(g: Game, reach: f32) -> Option<u64> {
+    if g.under(0.0) is .Some(_) { return .None }
+    dial_under(g.ray, reach)
+}
+
+pub fn Game.dials_move(mut g: Game, dt: f32) {
+    g.hover_dial = if g.held is .None && !g.down { g.dial_in_reach(0.0) } else { .None }
+    let recalling = g.recall_t < RECALL_TIME
+    g.recall_t += dt
+    g.whirr_t += dt
+    for i in 0u64..DIALS {
+        let d = g.dials[i]
+        let was = d.shown.x
+        let hot: f32 = if g.turning is .Some(t) && t == i { 0.7 } else if g.hover_dial is .Some(h) && h == i { 1.0 } else { 0.0 }
+        motion.retarget(mut d.shown, g.dial_goal(i))
+        motion.advance(mut d.shown, if i < KNOBS { if recalling && !(g.turning is .Some(_)) { RECALL } else { TWIST } } else if i < POWER { FLIP } else { PRESS }, dt, 0.0)
+        if recalling && i < KNOBS && g.whirr_t > 0.028 && (d.shown.x * NOTCHES).floor() != (was * NOTCHES).floor() {
+            g.whirr_t = 0.0
+            g.dial_cue(i, SFX_TICK, 0.24, 0.9 + 0.3 * d.shown.x)
+        }
+        motion.retarget(mut d.warm, hot)
+        motion.advance(mut d.warm, LIT, dt, 0.0)
+        g.dials[i] = d
+    }
+}
+
+// ---- what the settings do to the music -------------------------------------
+
+/// The distortion curve covers this many times the level where it starts to bend.
+priv const CURVE_SPAN: f32 = 6.0
+pub const CURVE_LEN: u32 = 8193
+
+/// Seconds the music takes to run down when the power goes, and to come up to speed again.
+pub const STOP_TIME: f32 = 1.25
+pub const START_TIME: f32 = 0.45
+
+pub fn Game.powered(g: Game) -> bool { g.dials[POWER].at > 0.5 }
+
+/// Turns the settings into the effect chain's numbers: input gain, level into and out of the
+/// distortion curve, low-pass cutoff in Hz, treble shelf in dB, echo send, echo feedback, room
+/// send, output level, how gradually to get there in
+/// seconds, and how long the level waits before it moves. At `DIAL_REST` every stage passes sound through untouched.
+pub fn rack(d: [Dial]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let gain = if d[KNOBS].at > 0.5 { d[0].at } else { 0.5 }
+    let drive = if d[KNOBS + 1].at > 0.5 { d[1].at } else { 0.0 }
+    let tone = if d[KNOBS + 2].at > 0.5 { d[2].at } else { 0.5 }
+    let decay = if d[KNOBS + 3].at > 0.5 { d[3].at } else { 0.0 }
+    out.push(std.f32.pow(10.0, (gain - 0.5) * 24.0 / 20.0))
+    // Hot enough to bend at the top, far down the straight part at the bottom; the output makes up
+    // the difference, so turning it changes the character more than the loudness.
+    let hot = 0.02 * std.f32.pow(750.0, std.f32.sqrt(drive))
+    out.push(hot / CURVE_SPAN)
+    out.push(0.2 / std.f32.tanh(0.2 * hot))
+    out.push(if tone < 0.5 { 20000.0 * std.f32.pow(0.0125, 1.0 - tone * 2.0) } else { 24000.0 })
+    out.push(std.f32.max(0.0, tone - 0.5) * 20.0)
+    out.push(0.6 * std.f32.sqrt(decay))
+    out.push(if decay > 0.0 { 0.10 + 0.68 * decay } else { 0.0 })
+    out.push(0.55 * decay)
+    let live = d[POWER].at > 0.5
+    out.push(if live && d[MUTE].at < 0.5 { std.f32.pow(d[4].at / DIAL_REST[4], 2.0) } else { 0.0 })
+    // Losing power, the music runs down like a tape: it dulls as it slows, and is gone as it stops.
+    if !live { out[3] = 420.0 }
+    out.push(if live { 0.018 } else { 0.42 })
+    out.push(if live { 0.0 } else { STOP_TIME * 0.78 })
+    move out
+}
+
+/// Soft clipping, as the table the browser's shaper reads.
+pub fn drive_curve() -> Vec<f32> {
+    let half = ((CURVE_LEN - 1) / 2).to_f32()
+    Vec.from_fn(CURVE_LEN.to_u64()) { i => std.f32.tanh((i.to_f32() / half - 1.0) * CURVE_SPAN) }
+}

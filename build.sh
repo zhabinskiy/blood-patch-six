@@ -12,6 +12,8 @@ import base64, pathlib
 wasm = base64.b64encode(pathlib.Path("build/patchbay.wasm").read_bytes()).decode()
 js = pathlib.Path("web/host.js").read_text()
 page = pathlib.Path("web/page.html").read_text()
+face = base64.b64encode(pathlib.Path("web/author.jpg").read_bytes()).decode()
+page = page.replace("/*AUTHOR*/", f"data:image/jpeg;base64,{face}")
 out = page.replace("/*SCRIPT*/", f'const WASM = "{wasm}";\n{js}')
 pathlib.Path("dist/index.html").write_text(out)
 print(f"dist/index.html  {len(out) / 1024:.0f} KB")

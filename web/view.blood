@@ -10,6 +10,11 @@ priv struct Shapes {
     box_: u32
     desk: u32
     cords: u32
+    knob: u32
+    lever: u32
+    rocker: u32
+    button: u32
+    slider: u32
     plugs: Vec<u32>
 }
 
@@ -77,7 +82,7 @@ priv fn shapes(plain: bool) -> Shapes needs { Gl } {
     for h in patchbay.HUES { plugs.push(upload(patchbay.plug(h), plain)) }
     Shapes {
         board: upload(patchbay.board(), plain), box_: upload(patchbay.box_body(), plain), desk: upload(patchbay.desk(), plain)
-        cords: Gl.mesh(cv, ci, 1), plugs
+        cords: Gl.mesh(cv, ci, 1), knob: upload(patchbay.knob(), plain), lever: upload(patchbay.lever(), plain), rocker: upload(patchbay.rocker(), plain), button: upload(patchbay.button(), plain), slider: upload(patchbay.slider(), plain), plugs
     }
 }
 
@@ -180,6 +185,19 @@ priv fn View.solids(v: View, g: patchbay.Game, colour: bool) needs { Gl } {
     }
     set("uModel", 16, flat(math.Mat4.IDENTITY))
     Gl.draw(s.board, 1)
+    for i in 0u64..patchbay.DIALS {
+        let d = g.dials[i]
+        if colour {
+            set("uWarm", 1, [d.warm.x])
+            set("uMove", 1, [std.f32.clamp(d.shown.v.abs() * 3.0, 0.0, 1.0)])
+        }
+        set("uModel", 16, flat(patchbay.dial_frame(i, d.shown.x).to_mat4()))
+        Gl.draw(if i < patchbay.KNOBS { s.knob } else if i < patchbay.POWER { s.lever } else if i == patchbay.POWER { s.rocker } else if i == patchbay.MUTE { s.button } else { s.slider }, 1)
+    }
+    if colour {
+        set("uWarm", 1, [0.0f32])
+        set("uMove", 1, [0.0f32])
+    }
     set("uModel", 16, flat(g.box_frame().to_mat4()))
     Gl.draw(s.box_, 1)
     for i in 0u64..patchbay.CABLES {

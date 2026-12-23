@@ -29,5 +29,13 @@ pub extern service Page {
     fn sfx(id: u32, gain: f32, pan: f32, rate: f32) = "host_sfx";
     fn layer(id: u32, level: f32) = "host_layer";
     fn status(seated: u32, won: u32, clock: f32, round: u32, focus: i32, cursor: u32) = "host_status";
+    /// The control under the pointer or in hand, or -1.
+    fn dial(which: i32, at: f32, on: u32) = "host_dial";
+    /// Why the board is silent: 0 it is not, 1 muted, 2 switched off.
+    fn quiet(why: u32) = "host_quiet";
+    /// Runs the music up to speed or down to a stop over so many seconds.
+    fn spin(on: u32, seconds: f32) = "host_spin";
+    /// New numbers for the effect chain, in the order of `patchbay.rack`.
+    fn rack(xs: [f32]) = "host_rack";
     fn pcm(slot: u32, stereo: [f32]) = "host_pcm";
 }

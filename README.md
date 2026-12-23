@@ -8,7 +8,7 @@ connect adds a layer to the music.
 ![The desk: a mixer board with six coloured cables, and a black box with six holes](docs/screenshot.jpg)
 
 Written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly. There are no
-model, image or audio files: the models, textures and sounds are all generated when the page loads.
+model, texture or audio files: the models, textures and sounds are all generated when the page loads.
 
 ## How to play
 
@@ -18,6 +18,8 @@ model, image or audio files: the models, textures and sounds are all generated w
 | Plug it in | Click the hole of the same colour. Dragging and releasing works too. |
 | Drop it | Click an empty part of the desk. |
 | Pull it out | Click a connected cable. |
+| Shape the sound | Drag the knobs on the mixer. Double-click one to reset it. The switches below turn each effect on and off, and **POWER** and **MUTE** do what they say. |
+| Compare two setups | Click the **A/B** switch. Each side remembers its own knobs and switches. |
 | Play again | Finish all six and press **Play again**. The holes change places. |
 
 The speaker button turns sound on and off. The counter in the top left shows the frame rate; click it
@@ -52,7 +54,7 @@ playable copy stays current.
 
 | Folder | What is in it |
 | --- | --- |
-| `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
+| `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), knobs and switches (`dials`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
 | `web/` | The browser side: the renderer (`view`), cable surface (`cord`), page exports (`exports`), browser imports (`gl`), GLSL (`shaders`), plus `host.js` and `page.html`. |
 
 The renderer lowers its resolution when it cannot hold 60 fps, down to half the screen's, and climbs

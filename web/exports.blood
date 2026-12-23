@@ -6,6 +6,9 @@ struct World {
     view: View
     ready: bool
     playing: Vec<bool>
+    /// The settings last sent to the effect chain.
+    set: Vec<f32>
+    live: bool
     /// The visible state last drawn.
     drawn: Vec<f32>
     now: Vec<f32>
@@ -14,7 +17,7 @@ struct World {
 
 @export("pb_open")
 pub fn open(seed: u32, calm: u32) -> u64 needs { Gl } {
-    let w = World { game: patchbay.Game.new(seed, calm != 0), view: View.new(), ready: false, playing: Vec.filled(patchbay.CABLES, false), drawn: [], now: [], stale: true }
+    let w = World { game: patchbay.Game.new(seed, calm != 0), view: View.new(), ready: false, playing: Vec.filled(patchbay.CABLES, false), set: [], live: true, drawn: [], now: [], stale: true }
     std.hot.box_new<World>(move w)
 }
 
@@ -72,10 +75,27 @@ pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
             Page.layer(i.to_u32(), if on { 1.0 } else { 0.0 })
         }
     }
+    if w.game.powered() != w.live {
+        w.live = w.game.powered()
+        Page.spin(if w.live { 1 } else { 0 }, if w.live { patchbay.START_TIME } else { patchbay.STOP_TIME })
+    }
+    let set = patchbay.rack(w.game.dials)
+    if set != w.set {
+        Page.rack(set)
+        w.set = move set
+    }
+    let dial: Option<u64> = if w.game.turning is .Some(i) { .Some(i) } else { w.game.hover_dial }
+    if dial is .Some(i) {
+        let on = i >= patchbay.KNOBS || i == 4 || w.game.dials[patchbay.KNOBS + i].at > 0.5
+        Page.dial(i.to_i32(), w.game.dials[i].at, if on { 1 } else { 0 })
+    } else {
+        Page.dial(-1, 0.0, 0)
+    }
+    Page.quiet(if !w.game.powered() { 2 } else if w.game.dials[patchbay.MUTE].at > 0.5 { 1 } else { 0 })
     let focus: i32 = -1
     if w.game.hover is .Some(i) { focus = i.to_i32() }
     if w.game.held is .Some(i) { focus = i.to_i32() }
-    let cursor: u32 = if w.game.held is .Some(_) { 2 } else if w.game.hover is .Some(_) { 1 } else { 0 }
+    let cursor: u32 = if w.game.held is .Some(_) || w.game.turning is .Some(_) { 2 } else if w.game.hover is .Some(_) || dial is .Some(_) { 1 } else { 0 }
     Page.status(w.game.seated().to_u32(), if w.game.won && !w.game.dealing { 1 } else { 0 }, w.game.clock, w.game.round, focus, cursor)
     let drew: u32 = 0
     if draw != 0 && w.ready {
@@ -101,21 +121,23 @@ pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
     drew
 }
 
-/// Clip-space spot of a plug's grip (`kind` 0) or of the hole that wants it (1), for play-tests.
+/// Clip-space spot of a plug's grip (`kind` 0), of the hole that wants it (1) or of a control on the board (2), for play-tests.
 @export("pb_probe")
 pub fn probe(h: u64, kind: u32, i: u32, axis: u32) -> f32 {
     let .Some(w) = std.hot.try_box_take<World>(h) else { return 0.0 }
-    let l = w.game.leads[i.to_u64()]
+    let l = w.game.leads[(i % 6).to_u64()]
     let slot = w.game.order.find_index({ c => c == i.to_u64() }) ?? 0
-    let p = if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
+    let p = if kind == 2 { patchbay.dial_seat(i.to_u64()).transform_point3(math.Vec3.new(0.0, if i < 9 { 0.6 } else { 0.3 }, 0.0)) } else if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
     let s = w.game.project(p)
     std.hot.box_put<World>(h, move w)
     if axis == 0 { s.x } else { s.y }
 }
 
-/// Renders one sound in the audio worker: effects first, then music layers.
+/// Renders one sound in the audio worker: effects, music layers, the room, the distortion curve.
 @export("pb_sound")
 pub fn sound(slot: u32) needs { Page } {
-    let pcm = if slot < patchbay.SFX_COUNT { patchbay.effect(slot) } else { patchbay.layer(slot - patchbay.SFX_COUNT) }
+    let first = patchbay.SFX_COUNT
+    let room = first + patchbay.LAYERS
+    let pcm = if slot < first { patchbay.effect(slot) } else if slot < room { patchbay.layer(slot - first) } else if slot == room { patchbay.room() } else { patchbay.drive_curve() }
     Page.pcm(slot, pcm)
 }

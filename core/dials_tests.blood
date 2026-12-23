@@ -1,0 +1,133 @@
+namespace patchbay
+
+priv fn dial_spot(g: Game, i: u64) -> math.Vec2 { g.project(dial_seat(i).transform_point3(math.Vec3.new(0.0, if i < POWER { 0.6 } else { 0.3 }, 0.0))) }
+
+priv fn tick_on(mut g: Game, seconds: f32) {
+    for k in 0u32..(seconds * 60.0).to_u32() { g.update(1.0 / 60.0) }
+}
+
+test "every knob turns by dragging, stops at its ends and resets on a double click" {
+    let g = Game.new(5, true)
+    for i in 0u64..KNOBS {
+        let s = dial_spot(g, i)
+        g.press(s.x, s.y, 0.2)
+        assert g.turning is .Some(t) && t == i
+        for k in 0u32..60 {
+            g.point(s.x, s.y + k.to_f32() * 0.03)
+            g.update(1.0 / 60.0)
+        }
+        assert g.dials[i].at == 1.0
+        let stops: u32 = 0
+        for c in g.cues { if c.sfx == SFX_STOP { stops += 1 } }
+        assert stops == 1
+        g.lift()
+        g.cues.clear()
+        tick_on(mut g, 0.5)
+        for k in 0u32..2 {
+            g.press(s.x, s.y, 0.2)
+            g.update(1.0 / 60.0)
+            g.lift()
+            g.update(1.0 / 60.0)
+        }
+        assert g.dials[i].at == DIAL_REST[i]
+        assert g.turning is .None
+        g.cues.clear()
+        tick_on(mut g, 0.5)
+    }
+    assert g.held is .None && !g.started
+}
+
+test "switches flip, and take their knob out of the sound" {
+    let g = Game.new(5, true)
+    let rest = rack(g.dials)
+    g.turn(1, 0.6)
+    assert rack(g.dials) != rest
+    let s = dial_spot(g, KNOBS + 1)
+    g.press(s.x, s.y, 0.2)
+    g.lift()
+    assert g.dials[KNOBS + 1].at == 0.0
+    assert rack(g.dials) == rest
+}
+
+test "a round can be won with the knobs turned, and they still turn afterwards" {
+    let g = Game.new(7, false)
+    g.turn(3, 0.5)
+    for i in 0u64..CABLES { patch(mut g, i) }
+    assert g.won
+    tick_on(mut g, 1.0)
+    let s = dial_spot(g, 2)
+    g.press(s.x, s.y, 0.2)
+    assert g.turning is .Some(t) && t == 2
+}
+
+test "the starting settings leave the music alone, and every setting is finite" {
+    let g = Game.new(1, true)
+    let r = rack(g.dials)
+    assert r[0] == 1.0 && r[3] == 24000.0 && r[4] == 0.0 && r[5] == 0.0 && r[6] == 0.0 && r[7] == 0.0 && r[8] == 1.0
+    // Through the curve and back out: the same signal, to a hundredth of a decibel.
+    for x in [0.05f32, 0.3, 0.9] { assert (std.f32.tanh(x * r[1] * 6.0) * r[2] / x - 1.0).abs() < 0.0015 }
+    for k in 0u32..=10 {
+        for i in 0u64..KNOBS {
+            let d = g.dials[i]
+            d.at = k.to_f32() / 10.0
+            g.dials[i] = d
+        }
+        for x in rack(g.dials) { assert std.f32.is_finite(x) && x >= 0.0 && x <= 24000.0 }
+        assert rack(g.dials)[6] < 0.8
+    }
+}
+
+test "mute latches and power darkens the board, and both bring the sound back" {
+    let g = Game.new(7, true)
+    let rest = rack(g.dials)
+    patch(mut g, 0)
+    tick_on(mut g, 0.5)
+    let slot = g.leads[0].slot
+    assert g.lamp[slot] > 0.5 && g.lamp[6] > 0.8
+    for i in [MUTE, POWER] {
+        let s = dial_spot(g, i)
+        g.press(s.x, s.y, 0.2)
+        assert g.pressed is .Some(p) && p == i
+        tick_on(mut g, 0.4)
+        let held = g.dials[i].shown.x
+        g.lift()
+        tick_on(mut g, 2.0)
+        // A held button sits further in than where it comes to rest.
+        assert (held - g.dials[i].shown.x).abs() > 0.2
+        assert rack(g.dials)[8] == 0.0
+        if i == POWER { assert g.lamp[slot] < 0.01 && g.lamp[6] < 0.01 } else { assert g.lamp[7] > 0.9 }
+        g.press(s.x, s.y, 0.2)
+        g.lift()
+        tick_on(mut g, 0.8)
+        assert rack(g.dials) == rest
+    }
+    assert g.lamp[slot] > 0.5
+    assert g.leads[0].mode is .Seated
+}
+
+test "each side of the slide keeps its own setup, and power and mute stay out of it" {
+    let g = Game.new(5, true)
+    let s = dial_spot(g, SLIDE)
+    g.turn(2, 0.2)
+    let a = rack(g.dials)
+    g.press(s.x, s.y, 0.2)
+    g.lift()
+    assert g.dials[SLIDE].at == 1.0
+    for i in 0u64..SETUP { assert g.dials[i].at == SETUP_B[i] }
+    // The knobs turn themselves there, and settle.
+    tick_on(mut g, 0.1)
+    assert (g.dials[3].shown.x - SETUP_B[3]).abs() > 0.05
+    tick_on(mut g, 1.5)
+    for i in 0u64..SETUP { assert (g.dials[i].shown.x - SETUP_B[i]).abs() < 0.01 }
+    g.turn(3, -0.3)
+    g.flip(MUTE)
+    let b3 = g.dials[3].at
+    g.press(s.x, s.y, 0.2)
+    g.lift()
+    assert g.dials[MUTE].at == 1.0 && g.dials[POWER].at == 1.0
+    g.flip(MUTE)
+    assert rack(g.dials) == a
+    g.press(s.x, s.y, 0.2)
+    g.lift()
+    assert g.dials[3].at == b3
+}

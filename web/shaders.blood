@@ -199,7 +199,7 @@ in vec2 vUV;
 uniform sampler2D uDecal, uWood, uWoodN, uNut, uNutN;
 uniform vec3 uSlot[6];
 uniform vec3 uHue[6];
-uniform float uWord[6], uGlow[6], uPulse[6], uAlarm[6], uLamp[7];
+uniform float uWord[6], uGlow[6], uPulse[6], uAlarm[6], uLamp[8];
 // `uFine`: rendered size over screen size. Later frames fill in what one frame is too coarse for.
 uniform float uWarm, uMove, uFine;
 
@@ -351,7 +351,8 @@ void main() {
     int ch = int(vCol.r + 0.5);
     vec3 hue = ch < 6 ? uSlot[ch] : vec3(0.18, 0.80, 0.10);
     s.albedo = hue * 0.28 + 0.02;
-    s.glow = (hue + 0.02) * uLamp[ch] * 5.5 * (0.45 + 0.55 * max(dot(gn, normalize(uEye - vP)), 0.0));
+    if (ch == 7) { hue = vec3(1.0, 0.012, 0.0); s.albedo = vec3(0.27, 0.016, 0.008); }
+    s.glow = (hue + 0.02) * uLamp[ch] * (ch == 7 ? 0.62 : 5.5) * (0.45 + 0.55 * max(dot(gn, normalize(uEye - vP)), 0.0));
     s.coat = 1.0;
   } else if (id == 9) {
     vec2 q = vec2(atan(vN.z, vN.x) * 2.4, vL.y) * 5.0;

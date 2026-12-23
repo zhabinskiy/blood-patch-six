@@ -60,6 +60,19 @@ pub struct Game {
     pub lamp: Vec<f32>
     pub alarm: Vec<f32>
     pub warm: Vec<motion.Value>
+    pub dials: Vec<Dial>
+    pub hover_dial: Option<u64>
+    /// The knob in hand.
+    pub turning: Option<u64>
+    gripped: bool
+    /// The setup the A/B slide is not using, and seconds since it last moved.
+    stored: Vec<f32>
+    recall_t: f32
+    whirr_t: f32
+    /// The switch or button being pressed.
+    pub pressed: Option<u64>
+    tapped: Option<u64>
+    tapped_t: f32
     pub time: f32
     pub clock: f32
     pub started: bool
@@ -113,7 +126,8 @@ pub fn Game.new(seed: u32, calm: bool) -> Game {
     let g = Game {
         cables: Cables.new(), leads: [], order: [0, 1, 2, 3, 4, 5], slot_rgb: Vec.from_fn(CABLES) { i => hue_rgb(i) }
         held: .None, hover: .None, aim: .None, cues: [], sparks: []
-        glow: Vec.filled(CABLES, zero), pulse: Vec.filled(CABLES, 99.0), lamp: Vec.filled(7, 0.0), alarm: Vec.filled(CABLES, 0.0), warm: Vec.filled(CABLES, zero)
+        glow: Vec.filled(CABLES, zero), pulse: Vec.filled(CABLES, 99.0), lamp: Vec.filled(8, 0.0), alarm: Vec.filled(CABLES, 0.0), warm: Vec.filled(CABLES, zero)
+        dials: Vec.from_fn(DIALS) { i => Dial.new(i) }, hover_dial: .None, turning: .None, gripped: false, stored: Vec.from_fn(SETUP) { i => SETUP_B[i] }, recall_t: 99.0, whirr_t: 0.0, pressed: .None, tapped: .None, tapped_t: -9.0
         time: 0.0, clock: 0.0, started: false, won: false, won_t: 0.0, round: 0, calm
         drop: zero, lean_x: zero, lean_z: zero, kick: zero, look_x: zero, look_y: zero, dist: 60.0, pitch: 0.97, aspect: 1.33
         ray: math.Ray.new(math.Vec3.new(0.0, 50.0, 0.0), math.Vec3.NEG_Y), down: false, down_t: 0.0, down_x: 0.0, down_y: 0.0, mx: 0.0, my: 0.0
@@ -133,7 +147,7 @@ pub fn Game.new(seed: u32, calm: bool) -> Game {
 }
 
 @overflow(wrap)
-priv fn Game.random(mut g: Game) -> f32 {
+pub fn Game.random(mut g: Game) -> f32 {
     let x = g.rng
     x ^= x << 13
     x ^= x >> 17
@@ -233,6 +247,7 @@ pub fn Game.point(mut g: Game, x: f32, y: f32) {
     if g.down {
         let d = math.Vec2.new((x - g.down_x) * g.aspect, y - g.down_y).length()
         g.travel = std.f32.max(g.travel, d)
+        g.dial_drag(x - g.mx, y - g.my)
     }
     g.mx = x
     g.my = y
@@ -247,6 +262,10 @@ pub fn Game.press(mut g: Game, x: f32, y: f32, reach: f32) {
     g.travel = 0.0
     g.fresh = false
     g.point(x, y)
+    if g.held is .None && g.dial_in_reach(reach) is .Some(i) {
+        g.dial_press(i)
+        return
+    }
     if g.dealing || g.won { return }
     if g.held is .Some(i) {
         g.seek(i)
@@ -259,6 +278,7 @@ pub fn Game.press(mut g: Game, x: f32, y: f32, reach: f32) {
 pub fn Game.lift(mut g: Game) {
     if !g.down { return }
     g.down = false
+    g.dial_release()
     let .Some(i) = g.held else { return }
     // A quick click keeps the plug on the pointer; a drag, or a second click, lets it go here.
     let click = g.time - g.down_t < 0.30 && g.travel < 0.05
@@ -269,10 +289,12 @@ pub fn Game.lift(mut g: Game) {
 /// Pointer lost: put down whatever is held.
 pub fn Game.cancel(mut g: Game) {
     g.down = false
+    g.turning = .None
+    g.pressed = .None
     if g.held is .Some(i) { g.let_go(i) }
 }
 
-priv fn Game.under(g: Game, reach: f32) -> Option<u64> {
+pub fn Game.under(g: Game, reach: f32) -> Option<u64> {
     let best: Option<u64> = .None
     let score: f32 = 1.0e9
     for i in 0u64..CABLES {
@@ -288,7 +310,7 @@ priv fn Game.under(g: Game, reach: f32) -> Option<u64> {
 
 priv fn pan_of(x: f32) -> f32 { std.f32.clamp(x / 26.0, -0.8, 0.8) }
 
-priv fn Game.cue(mut g: Game, sfx: u32, gain: f32, x: f32, rate: f32) {
+pub fn Game.cue(mut g: Game, sfx: u32, gain: f32, x: f32, rate: f32) {
     g.cues.push(Cue { sfx, gain, pan: pan_of(x), rate })
 }
 
@@ -634,6 +656,12 @@ pub fn Game.visible(g: Game, mut out: Vec<f32>) {
         let c = g.slot_rgb[i]
         for x in [c.x, c.y, c.z, g.glow[i].x, g.warm[i].x, g.alarm[i], g.lamp[i], std.f32.min(g.pulse[i], 1.5)] { out.push(x) }
     }
+    out.push(g.lamp[6])
+    out.push(g.lamp[7])
+    for d in g.dials {
+        out.push(d.shown.x)
+        out.push(d.warm.x)
+    }
     out.push(if g.sparks.len() > 0 { g.time } else { 0.0 })
 }
 
@@ -718,8 +746,9 @@ priv fn Game.ambient(mut g: Game, dt: f32) {
     motion.advance(mut g.look_x, motion.DRIFT.enter, dt, 0.0)
     motion.advance(mut g.look_y, motion.DRIFT.enter, dt, 0.0)
 
+    g.dials_move(dt)
     let before = g.hover
-    g.hover = if g.held is .None && !g.dealing && !g.won && !g.down { g.under(0.12) } else { .None }
+    g.hover = if g.held is .None && !g.dealing && !g.won && !g.down && g.hover_dial is .None { g.under(0.12) } else { .None }
     if g.hover is .Some(i) && !(before is .Some(j) && j == i) { g.cue(SFX_HOVER, 0.35, g.leads[i].tip.x, 1.0 + 0.06 * i.to_f32()) }
     for i in 0u64..CABLES {
         let hot: f32 = if g.hover is .Some(h) && h == i { 1.0 } else if g.held is .Some(h) && h == i { 0.45 } else { 0.0 }
@@ -753,18 +782,22 @@ priv fn Game.ambient(mut g: Game, dt: f32) {
         motion.advance(mut g.glow[s], GLOW, dt, 0.0)
         g.pulse[s] = std.f32.min(99.0, g.pulse[s] + dt)
         g.alarm[s] = std.f32.max(0.0, g.alarm[s] - dt * 2.2)
-        let on = g.taken(s) && g.pulse[s] < 98.0
+        let on = g.powered() && g.taken(s) && g.pulse[s] < 98.0
         let level: f32 = if on { 0.85 + 1.4 * std.f32.exp(-g.pulse[s] * 5.0) } else { 0.0 }
-        if g.won && g.won_t > 0.35 {
+        if g.won && g.won_t > 0.35 && g.powered() {
             // Lamps chase along the row, then breathe together.
             let wave = std.f32.sin((g.won_t - 0.35) * 9.0 - s.to_f32() * 0.9)
             let fade = std.f32.exp(-(g.won_t - 0.35) * 0.55)
             level = 0.85 + 1.1 * fade * std.f32.max(0.0, wave) + 0.12 * fade * std.f32.sin(g.won_t * 2.4)
         }
-        g.lamp[s] += (level - g.lamp[s]) * (1.0 - std.f32.exp(-dt * 26.0))
+        // Without power they die away with the music.
+        g.lamp[s] += (level - g.lamp[s]) * (1.0 - std.f32.exp(-dt * if g.powered() { 26.0 } else { 3.6 }))
         g.slot_rgb[s] = g.slot_rgb[s].lerp(hue_rgb(g.order[s]), 1.0 - std.f32.exp(-dt * 7.0))
     }
-    g.lamp[6] = 0.9
+    // Power light, which fades like a real one, and the lit mute button.
+    let live: f32 = if g.powered() { 1.0 } else { 0.0 }
+    g.lamp[6] += (0.9 * live - g.lamp[6]) * (1.0 - std.f32.exp(-dt * if live > 0.0 { 14.0 } else { 3.6 }))
+    g.lamp[7] += (live * g.dials[MUTE].at - g.lamp[7]) * (1.0 - std.f32.exp(-dt * 30.0))
     for s in mut g.sparks {
         s.life -= dt * 1.5
         s.v = s.v.scale(1.0 - 2.2 * dt).add(math.Vec3.new(0.0, -42.0 * dt, 0.0))
