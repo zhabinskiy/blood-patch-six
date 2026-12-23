@@ -1,0 +1,95 @@
+namespace patchbay
+
+priv fn run(mut g: Game, seconds: f32) {
+    for k in 0u32..(seconds * 60.0).to_u32() { g.update(1.0 / 60.0) }
+}
+
+/// Moves the pointer over a world point, the way a player would.
+priv fn over(mut g: Game, p: math.Vec3) {
+    let s = g.project(p)
+    g.point(s.x, s.y)
+}
+
+priv fn press_on(mut g: Game, p: math.Vec3) {
+    let s = g.project(p)
+    g.press(s.x, s.y, 0.2)
+}
+
+priv fn hole_for(g: Game, cable: u64) -> u64 { g.order.find_index({ c => c == cable }) ?? 0 }
+
+priv fn patch(mut g: Game, i: u64) {
+    press_on(mut g, g.leads[i].tip.add(g.leads[i].up.scale(3.6)))
+    g.lift()
+    run(mut g, 0.2)
+    over(mut g, g.mouth(hole_for(g, i)).add(math.Vec3.new(0.1, 1.0, 0.0)))
+    run(mut g, 0.5)
+    let p = g.mouth(hole_for(g, i))
+    press_on(mut g, p)
+    g.lift()
+    run(mut g, 0.6)
+}
+
+test "click to pick up, click over the hole, all six: the round is won and can be dealt again" {
+    let g = Game.new(7, false)
+    for i in 0u64..CABLES {
+        patch(mut g, i)
+        assert g.leads[i].mode is .Seated
+        assert g.leads[i].slot == hole_for(g, i)
+    }
+    assert g.won
+    let old = g.order.clone()
+    run(mut g, 1.0)
+    g.deal()
+    run(mut g, 3.0)
+    assert !g.won && g.seated() == 0 && g.order != old && g.round == 1
+    for i in 0u64..CABLES {
+        assert g.leads[i].mode is .Loose
+        assert g.leads[i].tip.y < 4.0
+    }
+    for i in 0u64..CABLES { patch(mut g, i) }
+    assert g.won
+}
+
+test "drag and release also connects, and a seated plug can be pulled again" {
+    let g = Game.new(3, true)
+    press_on(mut g, g.leads[1].tip.add(g.leads[1].up.scale(3.6)))
+    for k in 0u32..40 {
+        over(mut g, math.Vec3.new(-10.0, 3.0, 8.0).lerp(g.mouth(1), k.to_f32() / 39.0))
+        g.update(1.0 / 60.0)
+    }
+    run(mut g, 0.3)
+    g.lift()
+    run(mut g, 0.5)
+    assert g.leads[1].mode is .Seated
+    press_on(mut g, g.leads[1].tip.add(g.leads[1].up.scale(4.6)))
+    assert g.leads[1].mode is .Held
+}
+
+test "the wrong hole refuses the plug and hands it back" {
+    let g = Game.new(3, false)
+    press_on(mut g, g.leads[0].tip.add(g.leads[0].up.scale(3.6)))
+    g.lift()
+    over(mut g, g.mouth(4))
+    run(mut g, 0.5)
+    g.cues.clear()
+    press_on(mut g, g.mouth(4))
+    g.lift()
+    run(mut g, 0.7)
+    assert g.leads[0].mode is .Held && g.held is .Some(0)
+    assert (g.cues.find_index { c => c.sfx == SFX_REJECT }) is .Some(_)
+}
+
+test "letting go in mid-air drops the plug onto the mat with a clack" {
+    let g = Game.new(3, false)
+    press_on(mut g, g.leads[5].tip.add(g.leads[5].up.scale(3.6)))
+    g.lift()
+    over(mut g, math.Vec3.new(13.0, 4.0, 9.0))
+    run(mut g, 0.6)
+    assert g.leads[5].tip.y > 2.5
+    g.cues.clear()
+    press_on(mut g, math.Vec3.new(13.0, 4.0, 9.0))
+    g.lift()
+    run(mut g, 1.2)
+    assert (g.leads[5].mode is .Loose) && g.leads[5].tip.y < 1.0
+    assert g.cues.len() > 0
+}

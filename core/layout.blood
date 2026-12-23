@@ -1,0 +1,81 @@
+/// Where everything sits. One unit is about a centimetre: x right, y up, z toward the player.
+namespace patchbay
+
+pub const CABLES: u64 = 6
+
+/// Red, orange, yellow, green, blue, purple.
+pub const HUES: [u32; 6] = [0xd3202c, 0xf0741c, 0xf2bd1d, 0x1f9a4c, 0x1d62cf, 0x7d33b8]
+
+pub const MAT_HX: f32 = 21.5
+pub const MAT_HZ: f32 = 14.6
+
+// The board: a wedge between two walnut cheeks.
+pub const BOARD_Z: f32 = -7.6
+pub const BOARD_HX: f32 = 7.5
+pub const BOARD_HZ: f32 = 5.4
+pub const BOARD_FRONT: f32 = 1.75
+pub const BOARD_BACK: f32 = 4.1
+pub const BOARD_PITCH: f32 = 2.3
+/// Row of output jacks, in panel units down the slope.
+pub const BOARD_JACK_V: f32 = 1.55
+
+// The black box with six holes.
+pub const BOX_Z: f32 = 5.7
+pub const BOX_HX: f32 = 6.9
+pub const BOX_HZ: f32 = 3.9
+pub const BOX_H: f32 = 2.5
+pub const BOX_PITCH: f32 = 2.12
+pub const BOX_JACK_Z: f32 = 1.0
+/// Top of the threaded bushing above the lid; the plug's shoulder lands here.
+pub const JACK_RISE: f32 = 0.42
+
+// The free plug, measured from its tip.
+pub const PLUG_SHOULDER: f32 = 2.72
+pub const PLUG_GRIP: f32 = 2.95
+pub const PLUG_TAIL: f32 = 5.6
+pub const CABLE_R: f32 = 0.29
+
+pub fn column(i: u64, pitch: f32) -> f32 { (i.to_f32() - 2.5) * pitch }
+
+/// Sloping panel frame: x right, y out of the panel, z down the slope.
+pub fn panel_frame() -> math.Transform {
+    let drop = BOARD_BACK - BOARD_FRONT
+    let tilt = std.f32.atan2(drop, BOARD_HZ * 2.0)
+    math.Transform.from_rotation_translation(
+        math.Quat.from_rotation_x(tilt),
+        math.Vec3.new(0.0, (BOARD_FRONT + BOARD_BACK) * 0.5, BOARD_Z),
+    )
+}
+
+/// Mouth of hole `slot` when the box is at rest.
+pub fn hole(slot: u64) -> math.Vec3 {
+    math.Vec3.new(column(slot, BOX_PITCH), BOX_H + JACK_RISE, BOX_Z + BOX_JACK_Z)
+}
+
+/// Where cable `i` leaves the board, and the direction it leaves in.
+pub fn cable_exit(i: u64) -> (math.Vec3, math.Vec3) {
+    let f = panel_frame()
+    let p = f.transform_point3(math.Vec3.new(column(i, BOARD_PITCH), 0.98, BOARD_JACK_V + 3.55))
+    (p, f.transform_vector3(math.Vec3.Z))
+}
+
+/// Resting pose of the loose plug: tip on the mat, the way it points, and two spline handles
+/// that lead the cable around the box.
+@derive(Copy)
+pub struct Rest {
+    pub tip: math.Vec2
+    pub dir: math.Vec2
+    pub c1: math.Vec2
+    pub c2: math.Vec2
+}
+
+pub fn rest_pose(i: u64) -> Rest {
+    match i {
+        0 => Rest { tip: math.Vec2.new(-7.6, 11.9), dir: math.Vec2.new(0.95, 0.30), c1: math.Vec2.new(-6.0, 4.0), c2: math.Vec2.new(-20.5, 10.0) }
+        1 => Rest { tip: math.Vec2.new(-9.6, 6.6), dir: math.Vec2.new(0.80, 0.60), c1: math.Vec2.new(-4.0, 3.0), c2: math.Vec2.new(-18.5, 0.6) }
+        2 => Rest { tip: math.Vec2.new(0.2, 11.6), dir: math.Vec2.new(0.97, 0.22), c1: math.Vec2.new(-9.0, 1.6), c2: math.Vec2.new(-13.0, 8.4) }
+        3 => Rest { tip: math.Vec2.new(7.4, 12.0), dir: math.Vec2.new(-0.45, 0.9), c1: math.Vec2.new(2.6, 1.6), c2: math.Vec2.new(13.0, 2.6) }
+        4 => Rest { tip: math.Vec2.new(14.4, 9.6), dir: math.Vec2.new(0.62, 0.78), c1: math.Vec2.new(4.2, 1.4), c2: math.Vec2.new(9.6, 1.4) }
+        _ => Rest { tip: math.Vec2.new(17.4, 4.6), dir: math.Vec2.new(0.78, 0.62), c1: math.Vec2.new(6.0, 2.2), c2: math.Vec2.new(10.4, 0.4) }
+    }
+}

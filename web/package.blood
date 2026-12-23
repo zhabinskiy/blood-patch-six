@@ -1,0 +1,14 @@
+/// `patchbay.web`: the WebAssembly surface. Owns the GL and audio imports, the shaders, the frame
+/// loop and the exports; linked with undefined imports, so it stays out of native tests.
+Package {
+    name: "patchbay.web"
+    deps: [
+        Dep { name: "patchbay", caps: [.Fs] }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["pb_*", "gl_*", "host_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,378 @@
+/// A small solid-modelling kit: every object on the desk is swept, turned or extruded from these.
+/// One vertex is 14 floats: position, normal, uv, linear colour, roughness, metalness, material id.
+namespace patchbay
+
+pub const FLOATS_PER_VERTEX: u64 = 14
+
+/// Surface identifiers shared with `SCENE_FS`; plain painted or bare surfaces stay `PLAIN`.
+pub const PLAIN: f32 = 0.0
+pub const TABLE: f32 = 1.0
+pub const MAT: f32 = 2.0
+pub const WALNUT: f32 = 3.0
+pub const PANEL: f32 = 4.0
+pub const POWDER: f32 = 5.0
+pub const PAPER: f32 = 7.0
+pub const LED: f32 = 8.0
+pub const CERAMIC: f32 = 9.0
+pub const AMBER: f32 = 10.0
+pub const SLOT_TINT: f32 = 11.0
+pub const HOLE: f32 = 12.0
+pub const TURNED: f32 = 13.0
+pub const COFFEE: f32 = 14.0
+pub const BRUSHED: f32 = 16.0
+pub const POWDER_TOP: f32 = 17.0
+
+@derive(Copy)
+pub struct Paint {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+    pub rough: f32
+    pub metal: f32
+    pub id: f32
+}
+
+/// sRGB hex to linear paint.
+pub fn paint(hex: u32, rough: f32, metal: f32, id: f32) -> Paint {
+    Paint {
+        r: srgb_to_linear(((hex >> 16) & 255).to_f32() / 255.0)
+        g: srgb_to_linear(((hex >> 8) & 255).to_f32() / 255.0)
+        b: srgb_to_linear((hex & 255).to_f32() / 255.0)
+        rough
+        metal
+        id
+    }
+}
+
+pub fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+pub struct Mesh {
+    pub verts: Vec<f32>
+    pub idx: Vec<u32>
+    pub ink: Paint
+    pub at: math.Transform
+}
+
+pub fn Mesh.new() -> Mesh {
+    Mesh { verts: [], idx: [], ink: paint(0xffffff, 0.5, 0.0, PLAIN), at: math.Transform.IDENTITY }
+}
+
+pub fn Mesh.count(m: Mesh) -> u32 { (m.verts.len() / FLOATS_PER_VERTEX).to_u32() }
+
+pub fn Mesh.vert(mut m: Mesh, p: math.Vec3, n: math.Vec3, u: f32, v: f32) -> u32 {
+    let ix = m.count()
+    let q = m.at.transform_point3(p)
+    let k = m.at.transform_vector3(n).normalize_or_zero()
+    let c = m.ink
+    for x in [q.x, q.y, q.z, k.x, k.y, k.z, u, v, c.r, c.g, c.b, c.rough, c.metal, c.id] {
+        m.verts.push(x)
+    }
+    ix
+}
+
+pub fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.idx.push(a)
+    m.idx.push(b)
+    m.idx.push(c)
+}
+
+pub fn Mesh.quad(mut m: Mesh, a: u32, b: u32, c: u32, d: u32) {
+    m.tri(a, b, c)
+    m.tri(a, c, d)
+}
+
+/// Any smooth sheet `f(u, v)` over the unit square, with normals from central differences.
+/// `f` must wind so that `dv x du` points out of the surface.
+pub fn Mesh.sheet(mut m: Mesh, nu: u32, nv: u32, f: (f32, f32) -> math.Vec3) {
+    let base = m.count()
+    let e: f32 = 0.0015
+    for j in 0..=nv {
+        for i in 0..=nu {
+            let u = i.to_f32() / nu.to_f32()
+            let v = j.to_f32() / nv.to_f32()
+            let du = f(u + e, v).sub(f(u - e, v))
+            let dv = f(u, v + e).sub(f(u, v - e))
+            let n = dv.cross(du).normalize_or_zero()
+            m.vert(f(u, v), n, u, v)
+        }
+    }
+    let w = nu + 1
+    for j in 0..nv {
+        for i in 0..nu {
+            let a = base + j * w + i
+            m.quad(a, a + w, a + w + 1, a + 1)
+        }
+    }
+}
+
+/// Points `(radius, y)` turned about the local y axis. Runs of points that bend less than about
+/// 40 degrees shade smoothly; sharper corners keep a crisp edge.
+pub fn Mesh.lathe(mut m: Mesh, prof: [math.Vec2], segs: u32) {
+    let n = prof.len()
+    if n < 2 { return }
+    let normals: Vec<math.Vec2> = []
+    for i in 0..n - 1 {
+        let d = prof[i + 1].sub(prof[i])
+        normals.push(math.Vec2.new(d.y, -d.x).normalize_or_zero())
+    }
+    for i in 0..n - 1 {
+        let own = normals[i]
+        let lo = if i > 0 && normals[i - 1].dot(own) > 0.76 { normals[i - 1].add(own).normalize_or_zero() } else { own }
+        let hi = if i + 2 < n && normals[i + 1].dot(own) > 0.76 { normals[i + 1].add(own).normalize_or_zero() } else { own }
+        let base = m.count()
+        for s in 0..=segs {
+            let (sn, cs) = std.f32.sin_cos(s.to_f32() / segs.to_f32() * motion.TAU)
+            let u = s.to_f32() / segs.to_f32()
+            let a = prof[i]
+            let b = prof[i + 1]
+            m.vert(math.Vec3.new(a.x * cs, a.y, a.x * sn), math.Vec3.new(lo.x * cs, lo.y, lo.x * sn), u, a.y)
+            m.vert(math.Vec3.new(b.x * cs, b.y, b.x * sn), math.Vec3.new(hi.x * cs, hi.y, hi.x * sn), u, b.y)
+        }
+        for s in 0..segs {
+            let q = base + s * 2
+            m.quad(q, q + 1, q + 3, q + 2)
+        }
+    }
+}
+
+/// Real cut knurling: two opposed families of helical grooves leave rows of little diamonds.
+pub fn Mesh.knurl(mut m: Mesh, r: f32, y0: f32, y1: f32, around: u32, along: f32, depth: f32) {
+    let k = around.to_f32()
+    m.sheet(around * 4, (along * 4.0).to_u32()) { u, v =>
+        let p = u * k + v * along
+        let q = u * k - v * along
+        let cut = std.f32.max(groove(p), groove(q))
+        let rim = std.f32.smoothstep(0.0, 0.05, v) * std.f32.smoothstep(1.0, 0.95, v)
+        let rr = r - depth * (1.0 - rim + rim * cut)
+        let (sn, cs) = std.f32.sin_cos(u * motion.TAU)
+        math.Vec3.new(rr * cs, std.f32.lerp(y0, y1, v), rr * sn)
+    }
+}
+
+priv fn groove(x: f32) -> f32 {
+    let d = (std.f32.fract(x + 1000.0) - 0.5).abs() * 2.0
+    std.f32.smoothstep(0.42, 1.0, d)
+}
+
+/// Rounded-rectangle outline, counter-clockwise from above, with outward normals.
+priv fn round_rect(hx: f32, hz: f32, r: f32, steps: u32) -> Vec<(math.Vec2, math.Vec2)> {
+    let out: Vec<(math.Vec2, math.Vec2)> = []
+    for c in 0u32..4 {
+        let sx: f32 = if c == 0 || c == 3 { 1.0 } else { -1.0 }
+        let sz: f32 = if c < 2 { 1.0 } else { -1.0 }
+        for i in 0..=steps {
+            let a = (c.to_f32() + i.to_f32() / steps.to_f32()) * std.f32.PI * 0.5
+            let (sn, cs) = std.f32.sin_cos(a)
+            let n = math.Vec2.new(cs, sn)
+            out.push((math.Vec2.new(sx * (hx - r) + cs * r, sz * (hz - r) + sn * r), n))
+        }
+    }
+    out
+}
+
+/// A rounded-rectangle solid. `prof` lists `(inset, y)` from bottom to top, so bevels, lips and
+/// foot shadows are part of the profile; both ends are capped. uv holds local x, z.
+pub fn Mesh.slab(mut m: Mesh, hx: f32, hz: f32, r: f32, prof: [math.Vec2]) {
+    let ring = round_rect(hx, hz, r, 10)
+    let n = ring.len().to_u32()
+    for i in 0..prof.len() - 1 {
+        let a = prof[i]
+        let b = prof[i + 1]
+        let d = b.sub(a)
+        let k = math.Vec2.new(d.y, d.x).normalize_or_zero()
+        let base = m.count()
+        for s in 0..ring.len() {
+            let (p, o) = ring[s]
+            let nn = math.Vec3.new(o.x * k.x, k.y, o.y * k.x)
+            let pa = p.sub(o.scale(a.x))
+            let pb = p.sub(o.scale(b.x))
+            m.vert(math.Vec3.new(pa.x, a.y, pa.y), nn, pa.x, pa.y)
+            m.vert(math.Vec3.new(pb.x, b.y, pb.y), nn, pb.x, pb.y)
+        }
+        for s in 0..n {
+            let q = base + s * 2
+            let w = base + ((s + 1) % n) * 2
+            m.quad(q, q + 1, w + 1, w)
+        }
+    }
+    m.cap(ring, prof[0], -1.0)
+    m.cap(ring, prof[prof.len() - 1], 1.0)
+}
+
+priv fn Mesh.cap(mut m: Mesh, ring: [(math.Vec2, math.Vec2)], at: math.Vec2, up: f32) {
+    let n = math.Vec3.new(0.0, up, 0.0)
+    let mid = m.vert(math.Vec3.new(0.0, at.y, 0.0), n, 0.0, 0.0)
+    let count = ring.len().to_u32()
+    for s in 0..ring.len() {
+        let (p, o) = ring[s]
+        let q = p.sub(o.scale(at.x))
+        m.vert(math.Vec3.new(q.x, at.y, q.y), n, q.x, q.y)
+    }
+    for s in 0..count {
+        let a = mid + 1 + s
+        let b = mid + 1 + (s + 1) % count
+        if up > 0.0 { m.tri(mid, b, a) } else { m.tri(mid, a, b) }
+    }
+}
+
+/// A slab with bevelled top edge standing on local y = 0.
+pub fn Mesh.block(mut m: Mesh, hx: f32, h: f32, hz: f32, r: f32, bevel: f32) {
+    let q = bevel * 0.29
+    m.slab(hx, hz, r, [
+        math.Vec2.new(0.0, 0.0), math.Vec2.new(0.0, h - bevel), math.Vec2.new(q, h - q), math.Vec2.new(bevel, h),
+    ])
+}
+
+/// A convex outline in the (z, y) plane given counter-clockwise, extruded along x with rounded
+/// corners and bevelled faces.
+pub fn Mesh.extrude(mut m: Mesh, outline: [math.Vec2], x0: f32, x1: f32, radius: f32, bevel: f32) {
+    let pts: Vec<(math.Vec2, math.Vec2)> = []
+    let n = outline.len()
+    for i in 0..n {
+        let p = outline[i]
+        let a = p.sub(outline[(i + n - 1) % n]).normalize_or_zero()
+        let b = outline[(i + 1) % n].sub(p).normalize_or_zero()
+        let na = math.Vec2.new(a.y, -a.x)
+        let nb = math.Vec2.new(b.y, -b.x)
+        let half = na.add(nb).normalize_or_zero()
+        let c = p.sub(half.scale(radius / std.f32.max(0.2, half.dot(na))))
+        for s in 0u32..=6 {
+            let t = s.to_f32() / 6.0
+            let k = na.lerp(nb, t).normalize_or_zero()
+            pts.push((c.add(k.scale(radius)), k))
+        }
+    }
+    let count = pts.len().to_u32()
+    let rings = [
+        math.Vec3.new(x0, bevel, -1.0), math.Vec3.new(x0 + bevel, 0.0, 0.0),
+        math.Vec3.new(x1 - bevel, 0.0, 0.0), math.Vec3.new(x1, bevel, 1.0),
+    ]
+    for i in 0u64..3 {
+        let slope: f32 = if i == 0 { -0.7 } else if i == 2 { 0.7 } else { 0.0 }
+        let base = m.count()
+        for s in 0..pts.len() {
+            let (p, k) = pts[s]
+            let nn = math.Vec3.new(slope, k.y, k.x)
+            for e in 0u64..2 {
+                let g = rings[i + e]
+                let q = p.sub(k.scale(g.y))
+                m.vert(math.Vec3.new(g.x, q.y, q.x), nn, q.x, q.y + g.x)
+            }
+        }
+        for s in 0..count {
+            let q = base + s * 2
+            let w = base + ((s + 1) % count) * 2
+            m.quad(q, q + 1, w + 1, w)
+        }
+    }
+    for e in 0u64..2 {
+        let g = rings[e * 3]
+        let nn = math.Vec3.new(g.z, 0.0, 0.0)
+        let mid = m.count()
+        let c = math.Vec2.ZERO
+        for s in 0..pts.len() { c = c.add(pts[s].0) }
+        c = c.scale(1.0 / count.to_f32())
+        m.vert(math.Vec3.new(g.x, c.y, c.x), nn, c.x, c.y)
+        for s in 0..pts.len() {
+            let (p, k) = pts[s]
+            let q = p.sub(k.scale(g.y))
+            m.vert(math.Vec3.new(g.x, q.y, q.x), nn, q.x, q.y)
+        }
+        for s in 0..count {
+            let a = mid + 1 + s
+            let b = mid + 1 + (s + 1) % count
+            if e == 0 { m.tri(mid, a, b) } else { m.tri(mid, b, a) }
+        }
+    }
+}
+
+/// A round bar swept through `pts` with parallel-transported frames.
+pub fn Mesh.tube(mut m: Mesh, pts: [math.Vec3], radius: f32, squash: f32, segs: u32) {
+    let n = pts.len()
+    let side = math.Vec3.X
+    let base = m.count()
+    for i in 0..n {
+        let a = if i == 0 { pts[0] } else { pts[i - 1] }
+        let b = if i + 1 == n { pts[i] } else { pts[i + 1] }
+        let t = b.sub(a).normalize_or_zero()
+        side = side.sub(t.scale(side.dot(t))).normalize_or_zero()
+        let up = t.cross(side)
+        for s in 0..=segs {
+            let (sn, cs) = std.f32.sin_cos(s.to_f32() / segs.to_f32() * motion.TAU)
+            let off = side.scale(cs * radius * squash).add(up.scale(sn * radius))
+            let nn = side.scale(cs / squash).add(up.scale(sn))
+            m.vert(pts[i].add(off), nn, s.to_f32() / segs.to_f32(), i.to_f32())
+        }
+    }
+    let w = segs + 1
+    for j in 0..(n - 1).to_u32() {
+        for i in 0..segs {
+            let a = base + j * w + i
+            m.quad(a, a + 1, a + w + 1, a + w)
+        }
+    }
+}
+
+/// A prism with `sides` flats (hex nuts, pencils), chamfered at the top rim.
+pub fn Mesh.prism(mut m: Mesh, sides: u32, r: f32, y0: f32, y1: f32, chamfer: f32, top_r: f32) {
+    let prof = [
+        math.Vec2.new(r, y0), math.Vec2.new(r, y1 - chamfer * 0.6), math.Vec2.new(r - chamfer, y1), math.Vec2.new(top_r, y1),
+    ]
+    for i in 0u64..3 {
+        for s in 0..sides {
+            let a0 = s.to_f32() / sides.to_f32() * motion.TAU
+            let a1 = (s + 1).to_f32() / sides.to_f32() * motion.TAU
+            let (s0, c0) = std.f32.sin_cos(a0)
+            let (s1, c1) = std.f32.sin_cos(a1)
+            let p = prof[i]
+            let q = prof[i + 1]
+            let a = math.Vec3.new(p.x * c0, p.y, p.x * s0)
+            let b = math.Vec3.new(q.x * c0, q.y, q.x * s0)
+            let c = math.Vec3.new(q.x * c1, q.y, q.x * s1)
+            let d = math.Vec3.new(p.x * c1, p.y, p.x * s1)
+            let nn = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+            let ia = m.vert(a, nn, 0.0, p.y)
+            let ib = m.vert(b, nn, 0.0, q.y)
+            let ic = m.vert(c, nn, 1.0, q.y)
+            let id = m.vert(d, nn, 1.0, p.y)
+            m.quad(ia, ib, ic, id)
+        }
+    }
+}
+
+/// The same shape as seen by depth-only passes: bare positions, with vertices closer than `grid`
+/// merged and the triangles that collapse dropped. Knurling and threads all but vanish; flat
+/// faces and outlines stay within half a cell of where they were.
+pub fn Mesh.silhouette(m: Mesh, grid: f32) -> (Vec<f32>, Vec<u32>) {
+    let pos: Vec<f32> = []
+    let idx: Vec<u32> = []
+    let cells: Map<u64, u32> = Map.new()
+    let to: Vec<u32> = Vec.with_capacity(m.count().to_u64())
+    for i in 0u64..m.count().to_u64() {
+        let key: u64 = 0
+        for k in 0u64..3 {
+            let c = ((m.verts[i * FLOATS_PER_VERTEX + k] / grid).round() + 100000.0).to_u64()
+            key = key * 262144 + c
+        }
+        match cells.get_cloned(key) {
+            .Some(j) => to.push(j)
+            .None => {
+                let j = (pos.len() / 3).to_u32()
+                cells.insert(key, j)
+                to.push(j)
+                for k in 0u64..3 { pos.push(m.verts[i * FLOATS_PER_VERTEX + k]) }
+            }
+        }
+    }
+    for t in 0u64..m.idx.len() / 3 {
+        let a = to[m.idx[t * 3].to_u64()]
+        let b = to[m.idx[t * 3 + 1].to_u64()]
+        let c = to[m.idx[t * 3 + 2].to_u64()]
+        if a != b && b != c && a != c {
+            for v in [a, b, c] { idx.push(v) }
+        }
+    }
+    (pos, idx)
+}

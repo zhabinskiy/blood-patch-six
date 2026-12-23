@@ -1,0 +1,365 @@
+/// Everything printed, engraved or drawn on a surface, baked as one signed-distance atlas so ink
+/// stays crisp at any zoom, plus the wood textures.
+namespace patchbay
+
+pub const ATLAS: u32 = 2048
+/// Distance in texels covered by the full 0..1 range is twice this.
+priv const SPREAD: f32 = 8.0
+
+/// `value = 0.5 + d / (2 * SPREAD)` with `d` positive inside ink.
+pub struct Atlas {
+    pub px: Vec<u8>
+}
+
+/// A pen with an origin, a scale in texels per unit and a half-width in texels. y runs down.
+@derive(Copy)
+struct Pen { x: f32, y: f32, k: f32, w: f32 }
+
+pub fn Atlas.stroke(mut a: Atlas, x0: f32, y0: f32, x1: f32, y1: f32, w: f32) {
+    let pad = w + SPREAD + 1.0
+    let top = (ATLAS - 1).to_f32()
+    let ax = std.f32.clamp(std.f32.min(x0, x1) - pad, 0.0, top).to_u32()
+    let bx = std.f32.clamp(std.f32.max(x0, x1) + pad, 0.0, top).to_u32()
+    let ay = std.f32.clamp(std.f32.min(y0, y1) - pad, 0.0, top).to_u32()
+    let by = std.f32.clamp(std.f32.max(y0, y1) + pad, 0.0, top).to_u32()
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let inv = 1.0 / std.f32.max(1.0e-6, dx * dx + dy * dy)
+    for y in ay..=by {
+        for x in ax..=bx {
+            let px = x.to_f32() + 0.5 - x0
+            let py = y.to_f32() + 0.5 - y0
+            let t = std.f32.min(1.0, std.f32.max(0.0, (px * dx + py * dy) * inv))
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let d = w - std.f32.sqrt(ex * ex + ey * ey)
+            if d > -SPREAD {
+                let v = (std.f32.min(1.0, 0.5 + d / (2.0 * SPREAD)) * 255.0).to_u8()
+                let at = (y * ATLAS + x).to_u64()
+                if v > a.px[at] { a.px[at] = v }
+            }
+        }
+    }
+}
+
+priv fn Atlas.line(mut a: Atlas, p: Pen, pts: [f32]) {
+    let i: u64 = 0
+    while i + 3 < pts.len() {
+        a.stroke(p.x + pts[i] * p.k, p.y + pts[i + 1] * p.k, p.x + pts[i + 2] * p.k, p.y + pts[i + 3] * p.k, p.w)
+        i += 2
+    }
+}
+
+priv fn Atlas.arc(mut a: Atlas, p: Pen, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) {
+    let n: u32 = 28
+    let (s, c) = std.f32.sin_cos(a0)
+    let x = cx + r * c
+    let y = cy + r * s
+    for i in 1..=n {
+        let (s1, c1) = std.f32.sin_cos(a0 + (a1 - a0) * i.to_f32() / n.to_f32())
+        let nx = cx + r * c1
+        let ny = cy + r * s1
+        a.line(p, [x, y, nx, ny])
+        x = nx
+        y = ny
+    }
+}
+
+/// Single-stroke engraving alphabet on a 4 x 6 grid: digit pairs are points, spaces lift the pen.
+priv fn glyph(c: u8) -> str {
+    match c {
+        'A' => "0004264440 0242"
+        'B' => "00063645443303 3342413000"
+        'C' => "4536160501103041"
+        'D' => "00062644422000"
+        'E' => "46060040 0333"
+        'F' => "460600 0333"
+        'G' => "45361605011030414323"
+        'H' => "0006 4046 0343"
+        'I' => "2026"
+        'J' => "4641301001"
+        'K' => "0006 4602 1340"
+        'L' => "060040"
+        'M' => "0006234640"
+        'N' => "00064046"
+        'O' => "103041453616050110"
+        'P' => "00063645443303"
+        'Q' => "103041453616050110 2240"
+        'R' => "00063645443303 2340"
+        'S' => "453616050413334241301001"
+        'T' => "0646 2620"
+        'U' => "060110304146"
+        'V' => "062046"
+        'W' => "0610233046"
+        'X' => "0046 0640"
+        'Y' => "062346 2320"
+        'Z' => "06460040"
+        '0' => "103041453616050110 1135"
+        '1' => "152620"
+        '2' => "05163645440040"
+        '3' => "064623334241301001"
+        '4' => "30360242"
+        '5' => "4606033342413010"
+        '6' => "4536160501103041423303"
+        '7' => "064610"
+        '8' => "1333444536160504130201103041 4233"
+        '9' => "0110304145361605041343"
+        '-' => "1333"
+        '+' => "1333 2422"
+        '/' => "0046"
+        _ => ""
+    }
+}
+
+/// Text centred on `(cx, cy)` with cap height `h`, all in pen units.
+priv fn Atlas.text(mut a: Atlas, p: Pen, s: str, cx: f32, cy: f32, h: f32) {
+    let u = h / 6.0
+    let step = u * 5.6
+    let x = cx - (s.len().to_f32() * step - u * 1.6) * 0.5
+    for i in 0..s.len() {
+        let g = glyph(s.byte(i))
+        let have = false
+        let lx: f32 = 0.0
+        let ly: f32 = 0.0
+        let k: u64 = 0
+        while k + 1 < g.len() {
+            if g.byte(k) == ' ' {
+                have = false
+                k += 1
+                continue
+            }
+            let nx = x + (g.byte(k) - '0').to_f32() * u
+            let ny = cy + h * 0.5 - (g.byte(k + 1) - '0').to_f32() * u
+            if have { a.line(p, [lx, ly, nx, ny]) }
+            lx = nx
+            ly = ny
+            have = true
+            k += 2
+        }
+        x += step
+    }
+}
+
+priv fn Atlas.resistor(mut a: Atlas, p: Pen, x: f32, y: f32) {
+    a.line(p, [x, y, x + 0.12, y - 0.22, x + 0.32, y + 0.22, x + 0.52, y - 0.22, x + 0.72, y + 0.22, x + 0.92, y - 0.22, x + 1.04, y])
+}
+
+priv fn Atlas.resistor_v(mut a: Atlas, p: Pen, x: f32, y: f32) {
+    a.line(p, [x, y, x - 0.22, y + 0.12, x + 0.22, y + 0.32, x - 0.22, y + 0.52, x + 0.22, y + 0.72, x - 0.22, y + 0.92, x, y + 1.04])
+}
+
+priv fn Atlas.capacitor(mut a: Atlas, p: Pen, x: f32, y: f32) {
+    a.line(p, [x, y - 0.4, x, y + 0.4])
+    a.line(p, [x + 0.24, y - 0.4, x + 0.24, y + 0.4])
+}
+
+priv fn Atlas.capacitor_v(mut a: Atlas, p: Pen, x: f32, y: f32) {
+    a.line(p, [x - 0.4, y, x + 0.4, y])
+    a.line(p, [x - 0.4, y + 0.24, x + 0.4, y + 0.24])
+}
+
+priv fn Atlas.ground(mut a: Atlas, p: Pen, x: f32, y: f32) {
+    a.line(p, [x, y - 0.4, x, y])
+    a.line(p, [x - 0.38, y, x + 0.38, y])
+    a.line(p, [x - 0.24, y + 0.16, x + 0.24, y + 0.16])
+    a.line(p, [x - 0.10, y + 0.32, x + 0.10, y + 0.32])
+}
+
+priv fn Atlas.opamp(mut a: Atlas, p: Pen, x: f32, y: f32, s: f32) {
+    a.line(p, [x, y - s, x + s * 1.7, y, x, y + s, x, y - s])
+    a.line(p, [x + 0.16, y - s * 0.5, x + 0.40, y - s * 0.5])
+    a.line(p, [x + 0.16, y + s * 0.5, x + 0.40, y + s * 0.5])
+    a.line(p, [x + 0.28, y + s * 0.5 - 0.12, x + 0.28, y + s * 0.5 + 0.12])
+}
+
+priv fn Atlas.dot(mut a: Atlas, p: Pen, x: f32, y: f32) {
+    a.stroke(p.x + x * p.k, p.y + y * p.k, p.x + x * p.k + 0.01, p.y + y * p.k, p.w * 2.4)
+}
+
+/// An amplifier stage, 12 x 6 units.
+priv fn Atlas.amplifier(mut a: Atlas, p: Pen) {
+    a.line(p, [0.2, 1.8, 1.0, 1.8])
+    a.resistor(p, 1.0, 1.8)
+    a.line(p, [2.04, 1.8, 2.7, 1.8])
+    a.opamp(p, 2.7, 2.2, 0.8)
+    a.line(p, [2.7, 2.6, 2.2, 2.6, 2.2, 4.6, 0.2, 4.6])
+    a.line(p, [4.06, 2.2, 5.6, 2.2])
+    a.dot(p, 4.7, 2.2)
+    a.line(p, [4.7, 2.2, 4.7, 0.5, 11.4, 0.5])
+    a.opamp(p, 5.6, 2.7, 1.0)
+    a.line(p, [5.6, 3.2, 5.0, 3.2, 5.0, 4.6, 10.2, 4.6])
+    a.line(p, [7.3, 2.7, 8.6, 2.7])
+    a.dot(p, 7.8, 2.7)
+    a.line(p, [7.8, 2.7, 7.8, 0.5])
+    a.line(p, [6.2, 0.5, 6.2, 1.1])
+    a.capacitor_v(p, 6.2, 1.1)
+    a.line(p, [6.2, 1.34, 6.2, 2.0])
+    a.capacitor(p, 8.6, 2.7)
+    a.line(p, [8.84, 2.7, 9.4, 2.7])
+    for k in 0u32..4 { a.arc(p, 9.4, 1.6 + 0.4 * k.to_f32(), 0.2, -1.57, 1.57) }
+    a.line(p, [9.4, 3.0, 9.4, 4.6])
+    a.line(p, [9.9, 1.3, 9.9, 3.1])
+    a.line(p, [10.05, 1.3, 10.05, 3.1])
+    a.line(p, [11.4, 0.5, 11.4, 1.6])
+    a.resistor_v(p, 11.4, 1.6)
+    a.line(p, [11.4, 2.64, 11.4, 3.5])
+    a.capacitor_v(p, 11.4, 3.5)
+    a.line(p, [11.4, 3.74, 11.4, 4.6, 10.2, 4.6])
+    a.ground(p, 8.4, 5.2)
+    a.line(p, [8.4, 4.6, 8.4, 4.9])
+    a.arc(p, 0.2, 4.6, 0.12, 0.0, motion.TAU)
+    a.arc(p, 0.2, 1.8, 0.12, 0.0, motion.TAU)
+    a.text(p, "R1", 1.5, 1.15, 0.34)
+    a.text(p, "U2", 6.3, 4.05, 0.34)
+    a.text(p, "C4", 8.75, 1.9, 0.34)
+}
+
+/// A passive filter ladder, 12 x 6 units.
+priv fn Atlas.ladder(mut a: Atlas, p: Pen) {
+    a.line(p, [0.4, 1.0, 2.0, 1.0])
+    a.capacitor(p, 2.0, 1.0)
+    a.line(p, [2.24, 1.0, 4.4, 1.0])
+    a.resistor(p, 4.4, 1.0)
+    a.line(p, [5.44, 1.0, 10.8, 1.0])
+    a.line(p, [0.4, 1.0, 0.4, 2.4])
+    a.capacitor_v(p, 0.4, 2.4)
+    a.line(p, [0.4, 2.64, 0.4, 4.8, 10.8, 4.8])
+    a.line(p, [3.2, 1.0, 3.2, 2.2])
+    a.capacitor_v(p, 3.2, 2.2)
+    a.line(p, [3.2, 2.44, 3.2, 4.8])
+    a.line(p, [6.6, 1.0, 6.6, 2.0])
+    a.resistor_v(p, 6.6, 2.0)
+    a.line(p, [6.6, 3.04, 6.6, 4.8])
+    a.line(p, [8.6, 1.0, 8.6, 2.3])
+    a.line(p, [8.25, 2.3, 8.95, 2.3, 8.6, 2.95, 8.25, 2.3])
+    a.line(p, [8.25, 2.95, 8.95, 2.95])
+    a.line(p, [8.6, 2.95, 8.6, 4.8])
+    a.line(p, [10.8, 1.0, 10.8, 2.0])
+    a.line(p, [10.55, 2.0, 11.05, 2.0, 11.05, 3.4, 10.55, 3.4, 10.55, 2.0])
+    a.line(p, [10.8, 3.4, 10.8, 4.8])
+    for x in [3.2f32, 6.6, 8.6] {
+        a.dot(p, x, 1.0)
+        a.dot(p, x, 4.8)
+    }
+    a.ground(p, 5.0, 5.4)
+    a.line(p, [5.0, 4.8, 5.0, 5.1])
+    a.text(p, "10K", 5.0, 0.35, 0.34)
+    a.text(p, "47N", 2.3, 2.35, 0.34)
+    a.text(p, "D1", 9.45, 2.6, 0.34)
+}
+
+/// Faceplate legends for the board, in panel units offset to the region's corner.
+priv fn Atlas.faceplate(mut a: Atlas, p: Pen) {
+    let ox: f32 = 7.6
+    let oy: f32 = 5.6
+    let fine = Pen { w: 1.9, ..p }
+    let names = ["GAIN", "DRIVE", "TONE", "DECAY", "LEVEL"]
+    for i in 0u64..5 {
+        let x = ox + column(i, BOARD_PITCH)
+        let y = oy - 3.95
+        for k in 0u32..=10 {
+            let t = std.f32.PI * (0.75 + 1.5 * k.to_f32() / 10.0)
+            let (s, c) = std.f32.sin_cos(t)
+            let far: f32 = if k % 5 == 0 { 1.02 } else { 0.96 }
+            a.line(fine, [x + c * 0.88, y + s * 0.88, x + c * far, y + s * far])
+        }
+        a.text(fine, names[i], x, y + 1.13, 0.20)
+        if i < 4 {
+            a.text(fine, "ON", x + 0.62, oy - 2.25, 0.15)
+            a.text(fine, "OFF", x + 0.66, oy - 1.65, 0.15)
+        }
+    }
+    let x5 = ox + column(4, BOARD_PITCH)
+    a.text(fine, "A", x5 - 0.44, oy - 1.45, 0.16)
+    a.text(fine, "B", x5 + 0.44, oy - 1.45, 0.16)
+    let x6 = ox + column(5, BOARD_PITCH)
+    a.text(fine, "POWER", x6, oy - 2.72, 0.20)
+    a.text(fine, "MUTE", x6 + 0.36, oy - 1.42, 0.15)
+}
+
+priv fn Atlas.lid(mut a: Atlas, p: Pen) {
+    let cx: f32 = 7.0
+    let cy: f32 = 4.0
+    a.text(Pen { w: 3.4, ..p }, "PATCH SIX", cx - 4.05, cy - 2.62, 0.46)
+    a.text(Pen { w: 1.6, ..p }, "PASSIVE SUMMING BOX", cx - 3.98, cy - 2.05, 0.18)
+    let y = cy - 1.15
+    a.line(Pen { w: 1.8, ..p }, [cx + column(0, BOX_PITCH), y + 0.22, cx + column(0, BOX_PITCH), y, cx + column(5, BOX_PITCH), y, cx + column(5, BOX_PITCH), y + 0.22])
+    for i in 1u64..5 { a.line(Pen { w: 1.8, ..p }, [cx + column(i, BOX_PITCH), y + 0.22, cx + column(i, BOX_PITCH), y]) }
+}
+
+priv fn Atlas.sketches(mut a: Atlas, p: Pen) {
+    a.amplifier(Pen { x: p.x + 6.6 * p.k, y: p.y + 0.9 * p.k, k: p.k * 0.44, w: 1.5 })
+    a.ladder(Pen { x: p.x + 6.7 * p.k, y: p.y + 4.3 * p.k, k: p.k * 0.42, w: 1.5 })
+    a.text(Pen { w: 1.6, ..p }, "SUM BUS", 8.0, 0.55, 0.26)
+    a.text(Pen { w: 1.6, ..p }, "CHECK GND", 2.6, 0.9, 0.24)
+    for k in 0u32..7 {
+        let y = 1.7 + k.to_f32() * 0.62
+        let long: f32 = 2.6 + 1.6 * std.f32.fract(k.to_f32() * 0.618 + 0.2)
+        let x: f32 = 0.8
+        while x < 0.8 + long {
+            a.line(Pen { w: 1.3, ..p }, [x, y, x + 0.09, y - 0.13, x + 0.18, y + 0.02, x + 0.26, y - 0.09])
+            x += if std.f32.fract(x * 3.7) > 0.7 { 0.45 } else { 0.27 }
+        }
+    }
+    a.arc(Pen { w: 1.4, ..p }, 2.0, 6.7, 0.55, 0.3, 6.4)
+    a.line(Pen { w: 1.4, ..p }, [2.5, 6.4, 3.6, 6.1, 3.35, 5.98])
+}
+
+pub const WORDS: [str; 6] = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
+
+/// Atlas regions, mirrored by `region` constants in the scene shader.
+pub fn bake_atlas() -> Atlas {
+    let a = Atlas { px: Vec.zeroed_u8((ATLAS * ATLAS).to_u64()) }
+    for i in 0u64..6 {
+        let x = (i % 4).to_f32() * 512.0
+        let y = (i / 4).to_f32() * 184.0
+        a.text(Pen { x, y, k: 1.0, w: 8.0 }, WORDS[i], 256.0, 92.0, 80.0)
+    }
+    a.faceplate(Pen { x: 0.0, y: 384.0, k: 80.0, w: 2.2 })
+    a.lid(Pen { x: 0.0, y: 1360.0, k: 80.0, w: 2.2 })
+    a.sketches(Pen { x: 1232.0, y: 1216.0, k: 64.0, w: 1.5 })
+    move a
+}
+
+/// Two RGBA8 images packed from a `materials` recipe: albedo with roughness, normal with AO.
+pub struct Skin {
+    pub albedo: Vec<u8>
+    pub normal: Vec<u8>
+}
+
+priv fn byte_of(x: f32) -> u8 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+pub fn bake_skin(slug: str, size: u32, seed: u32) -> Skin {
+    let n = (size * size).to_u64()
+    let out = Skin { albedo: Vec.with_capacity(n * 4), normal: Vec.with_capacity(n * 4) }
+    let .Some(spec) = materials.find(slug) else { return out }
+    let height: Vec<f32> = Vec.with_capacity(n)
+    let shade: Vec<f32> = Vec.with_capacity(n)
+    let dx = spec.tile_x_m / size.to_f32()
+    let dy = spec.tile_y_m / size.to_f32()
+    for y in 0..size {
+        for x in 0..size {
+            let s = materials.eval_recipe(spec.recipe, x.to_f32() * dx, y.to_f32() * dy, seed)
+            out.albedo.push(byte_of(std.f32.sqrt(s.color.r)))
+            out.albedo.push(byte_of(std.f32.sqrt(s.color.g)))
+            out.albedo.push(byte_of(std.f32.sqrt(s.color.b)))
+            out.albedo.push(byte_of(s.roughness))
+            height.push(s.height_m)
+            shade.push(s.ao)
+        }
+    }
+    for y in 0..size {
+        for x in 0..size {
+            let l = height[(y * size + (x + size - 1) % size).to_u64()]
+            let r = height[(y * size + (x + 1) % size).to_u64()]
+            let u = height[((y + size - 1) % size * size + x).to_u64()]
+            let d = height[((y + 1) % size * size + x).to_u64()]
+            let k = math.Vec3.new((l - r) / (2.0 * dx), 1.0, (u - d) / (2.0 * dy)).normalize_or_zero()
+            out.normal.push(byte_of(k.x * 0.5 + 0.5))
+            out.normal.push(byte_of(k.z * 0.5 + 0.5))
+            out.normal.push(byte_of(shade[(y * size + x).to_u64()]))
+            out.normal.push(255)
+        }
+    }
+    move out
+}

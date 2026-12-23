@@ -1,0 +1,18 @@
+namespace patchbay
+
+test "the atlas carries every colour word and leaves the gutters clean" {
+    let a = bake_atlas()
+    for i in 0u64..6 {
+        let ink: u64 = 0
+        for y in 0u64..184 { for x in 0u64..512 {
+            if a.px[(i / 4 * 184 + y) * 2048 + i % 4 * 512 + x] > 128 { ink += 1 }
+        } }
+        assert ink > 3000
+    }
+    assert a.px[2048 * 2047 + 2047] == 0
+}
+
+test "wood skins fill both images" {
+    let s = bake_skin("walnut_dark", 64, 3)
+    assert s.albedo.len() == 64 * 64 * 4 && s.normal.len() == 64 * 64 * 4
+}

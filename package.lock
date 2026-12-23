@@ -1,0 +1,62 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "audio"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:a8cee9d70481af226bda3608c449b0175a72a278a356f3542c09998589070640"
+      path: "pkg/audio"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "audio.sfx"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:2c7132f90b097fdf752152d3835eafbd1d00ef5d7bf6b6ffc869c07ab8dc7b1c"
+      path: "pkg/audio/sfx"
+      deps: ["audio"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "materials"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:ef98ef1cc9548120af0639ab577df64749cb5cbe423368340e1e2b504722cdf9"
+      path: "pkg/materials"
+      deps: ["noise"]
+    }
+    LockedDep {
+      name: "math"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:ed33d581885eda5b049506c1cff471befee739d664fd3d3f40aa65a416eff604"
+      path: "pkg/math"
+    }
+    LockedDep {
+      name: "motion"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:0435df59d33a945a7e586fa65a66a83f8fcc3805f6235f5ecec4c9ac69bc726e"
+      path: "pkg/motion"
+    }
+    LockedDep {
+      name: "noise"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.19"
+      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      hash: "blake3:7fa37312bdde758a73616fe339eda2550503fc3e0074738a1714c14a5a1a555c"
+      path: "pkg/noise"
+    }
+  ]
+}

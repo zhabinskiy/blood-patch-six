@@ -1,0 +1,62 @@
+# Patch Six
+
+A small 3D game for the browser: plug six coloured cables into the matching holes. Every cable you
+connect adds a layer to the music.
+
+![The desk: a mixer board with six coloured cables, and a black box with six holes](docs/screenshot.jpg)
+
+Written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly. There are no
+model, image or audio files: the models, textures and sounds are all generated when the page loads.
+
+## How to play
+
+| To | Do this |
+| --- | --- |
+| Pick up a cable | Click it. The tip follows your cursor. |
+| Plug it in | Click the hole of the same colour. Dragging and releasing works too. |
+| Drop it | Click an empty part of the desk. |
+| Pull it out | Click a connected cable. |
+| Play again | Finish all six and press **Play again**. The holes change places. |
+
+The speaker button turns sound on and off. The counter in the top left shows the frame rate; click it
+for details about rendering and audio. The game needs a browser with WebGL 2, and works with touch.
+
+## Run it
+
+The finished game is one self-contained file, `dist/index.html`, and it is kept in the repository.
+Open it in a browser, or serve the folder:
+
+```bash
+python3 -m http.server --directory dist 8000
+```
+
+Then visit <http://localhost:8000>.
+
+## Change it
+
+You need Blood 0.0.19, Clang and LLD 20 or newer, and Python 3. `build.sh` looks for `clang-20`;
+set `BLOOD_CC` and `BLOOD_WASM_LD` if yours have other names.
+
+```bash
+./build.sh
+```
+
+```bash
+blood test
+```
+
+`build.sh` rewrites `dist/index.html`. Commit that file with your change, so the
+playable copy stays current.
+
+| Folder | What is in it |
+| --- | --- |
+| `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
+| `web/` | The browser side: the renderer (`view`), cable surface (`cord`), page exports (`exports`), browser imports (`gl`), GLSL (`shaders`), plus `host.js` and `page.html`. |
+
+The renderer lowers its resolution when it cannot hold 60 fps, down to half the screen's, and climbs
+back when it can. It stops drawing while nothing moves.
+
+## Licence
+
+[MIT](LICENSE). The game includes code from [Blood](https://github.com/anomalyco/blood) and icons from
+[Lucide](https://lucide.dev); their licences are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

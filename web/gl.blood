@@ -1,0 +1,33 @@
+/// The browser, as two foreign services. `web/host.js` implements each symbol in a line or two.
+namespace patchbay.web
+
+pub extern service Gl {
+    fn program(vs: [u8], fs: [u8]) -> u32 = "gl_program";
+    fn use_program(p: u32) = "gl_use";
+    /// `kind` is the component count of a float vector array, or 16 for matrices.
+    fn floats(name: [u8], kind: u32, xs: [f32]) = "gl_floats";
+    fn bind(name: [u8], unit: u32, tex: u32) = "gl_bind";
+    /// `layout` 0: scene vertex (14 floats); 1: cord vertex (2 floats); 2: bare position (3 floats).
+    fn mesh(verts: [f32], idx: [u32], layout: u32) -> u32 = "gl_mesh";
+    fn draw(mesh: u32, copies: u32) = "gl_draw";
+    fn points(xs: [f32]) = "gl_points";
+    /// `kind` 0: single-channel; 1: repeating RGBA. Both mipmapped.
+    fn image(w: u32, h: u32, kind: u32, px: [u8]) -> u32 = "gl_image";
+    fn table(tex: u32, w: u32, h: u32, xs: [f32]) -> u32 = "gl_table";
+    /// `kind` 0: depth only; 1: two 8-bit channels; 2: HDR; 3: multisampled HDR with depth;
+    /// 4: ordinary 8-bit colour.
+    fn target(w: u32, h: u32, kind: u32) -> u32 = "gl_target";
+    fn free(tex: u32) = "gl_free";
+    /// Draw into a target, or the screen for 0.
+    fn into(tex: u32, clear: bool) = "gl_into";
+    fn resolve(from: u32, to: u32) = "gl_resolve";
+    fn state(depth: bool, add: bool) = "gl_state";
+    fn full() = "gl_full";
+}
+
+pub extern service Page {
+    fn sfx(id: u32, gain: f32, pan: f32, rate: f32) = "host_sfx";
+    fn layer(id: u32, level: f32) = "host_layer";
+    fn status(seated: u32, won: u32, clock: f32, round: u32, focus: i32, cursor: u32) = "host_status";
+    fn pcm(slot: u32, stereo: [f32]) = "host_pcm";
+}

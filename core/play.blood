@@ -1,0 +1,778 @@
+/// The rules and feel of play. Pure state: `Game.update` advances it, `cues` asks for sounds.
+namespace patchbay
+
+@derive(Copy, Eq)
+pub enum Mode {
+    /// Lying wherever physics left it.
+    Loose
+    /// Floating on the pointer.
+    Held
+    /// On its way into the right hole.
+    Plunge
+    /// Tried the wrong hole; jams, shudders and backs out.
+    Refused
+    Seated
+    /// Being thrown back out for a new round.
+    Leaving
+}
+
+@derive(Copy)
+pub struct Lead {
+    pub mode: Mode
+    pub slot: u64
+    /// Seconds in the current mode; negative while waiting its turn to leave.
+    pub t: f32
+    pub tip: math.Vec3
+    pub up: math.Vec3
+    /// Keeps the plug mesh from spinning about its own axis.
+    pub side: math.Vec3
+    from: math.Vec3
+    px: motion.Value
+    py: motion.Value
+    pz: motion.Value
+    ux: motion.Value
+    uy: motion.Value
+    uz: motion.Value
+    stage: u32
+    quiet: f32
+}
+
+@derive(Copy)
+pub struct Cue { pub sfx: u32, pub gain: f32, pub pan: f32, pub rate: f32 }
+
+@derive(Copy)
+pub struct Spark { pub p: math.Vec3, pub v: math.Vec3, pub life: f32, pub hue: u64 }
+
+pub struct Game {
+    pub cables: Cables
+    pub leads: Vec<Lead>
+    /// Colour index painted on each hole.
+    pub order: Vec<u64>
+    pub slot_rgb: Vec<math.Vec3>
+    pub held: Option<u64>
+    pub hover: Option<u64>
+    pub aim: Option<u64>
+    pub cues: Vec<Cue>
+    pub sparks: Vec<Spark>
+    /// Halo around each hole, seconds since its last connection, and lamp levels.
+    pub glow: Vec<motion.Value>
+    pub pulse: Vec<f32>
+    pub lamp: Vec<f32>
+    pub alarm: Vec<f32>
+    pub warm: Vec<motion.Value>
+    pub time: f32
+    pub clock: f32
+    pub started: bool
+    pub won: bool
+    pub won_t: f32
+    pub round: u32
+    pub calm: bool
+    drop: motion.Value
+    lean_x: motion.Value
+    lean_z: motion.Value
+    kick: motion.Value
+    look_x: motion.Value
+    look_y: motion.Value
+    dist: f32
+    pitch: f32
+    aspect: f32
+    ray: math.Ray
+    down: bool
+    down_t: f32
+    down_x: f32
+    down_y: f32
+    mx: f32
+    my: f32
+    travel: f32
+    fresh: bool
+    pub dealing: bool
+    acc: f32
+    rng: u32
+}
+
+/// Follows the hand with a hint of give; firmer once a hole has it.
+priv const FOLLOW: motion.Spring = motion.Spring { duration: 0.24, bounce: 0.10 }
+priv const MAGNET: motion.Spring = motion.Spring { duration: 0.22, bounce: 0.24 }
+priv const SWING: motion.Spring = motion.Spring { duration: 0.46, bounce: 0.42 }
+priv const FLINCH: motion.Spring = motion.Spring { duration: 0.26, bounce: 0.45 }
+priv const GLOW: motion.Spring = motion.Spring { duration: 0.22, bounce: 0.0 }
+
+pub const EYE: u64 = 3
+priv const POP: f32 = 0.09
+priv const LOB: f32 = 0.46
+priv const HOVER_Y: f32 = 6.5
+priv const LINE_UP: f32 = 0.60
+
+pub fn hue_rgb(i: u64) -> math.Vec3 {
+    let c = paint(HUES[i], 0.0, 0.0, 0.0)
+    math.Vec3.new(c.r, c.g, c.b)
+}
+
+pub fn Game.new(seed: u32, calm: bool) -> Game {
+    let zero = motion.rest(0.0)
+    let g = Game {
+        cables: Cables.new(), leads: [], order: [0, 1, 2, 3, 4, 5], slot_rgb: Vec.from_fn(CABLES) { i => hue_rgb(i) }
+        held: .None, hover: .None, aim: .None, cues: [], sparks: []
+        glow: Vec.filled(CABLES, zero), pulse: Vec.filled(CABLES, 99.0), lamp: Vec.filled(7, 0.0), alarm: Vec.filled(CABLES, 0.0), warm: Vec.filled(CABLES, zero)
+        time: 0.0, clock: 0.0, started: false, won: false, won_t: 0.0, round: 0, calm
+        drop: zero, lean_x: zero, lean_z: zero, kick: zero, look_x: zero, look_y: zero, dist: 60.0, pitch: 0.97, aspect: 1.33
+        ray: math.Ray.new(math.Vec3.new(0.0, 50.0, 0.0), math.Vec3.NEG_Y), down: false, down_t: 0.0, down_x: 0.0, down_y: 0.0, mx: 0.0, my: 0.0
+        travel: 0.0, fresh: false, dealing: false, acc: 0.0, rng: seed | 1
+    }
+    for i in 0u64..CABLES {
+        g.leads.push(Lead {
+            mode: .Loose, slot: 0, t: 0.0, tip: math.Vec3.ZERO, up: math.Vec3.Y, side: math.Vec3.Y, from: math.Vec3.ZERO
+            px: zero, py: zero, pz: zero, ux: zero, uy: zero, uz: zero, stage: 0, quiet: 0.6
+        })
+    }
+    for k in 0u32..720 { g.cables.step() }
+    for i in 0u64..CABLES { g.cables.hit[i] = 0.0 }
+    g.track_loose()
+    g.resize(1.333)
+    move g
+}
+
+@overflow(wrap)
+priv fn Game.random(mut g: Game) -> f32 {
+    let x = g.rng
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    g.rng = x
+    (x >> 8).to_f32() / 16777216.0
+}
+
+// ---- the box, which moves a little when things are pushed into it ----------
+
+pub fn Game.box_frame(g: Game) -> math.Transform {
+    math.Transform.from_rotation_translation(
+        math.Quat.from_euler(.Xyz, g.lean_x.x, 0.0, g.lean_z.x), math.Vec3.new(0.0, g.drop.x, BOX_Z),
+    )
+}
+
+pub fn Game.mouth(g: Game, slot: u64) -> math.Vec3 {
+    g.box_frame().transform_point3(math.Vec3.new(column(slot, BOX_PITCH), BOX_H + JACK_RISE, BOX_JACK_Z))
+}
+
+priv fn Game.taken(g: Game, slot: u64) -> bool {
+    for l in g.leads {
+        if (l.mode is .Seated | .Plunge) && l.slot == slot { return true }
+    }
+    false
+}
+
+pub fn Game.seated(g: Game) -> u64 {
+    let n: u64 = 0
+    for l in g.leads { if l.mode is .Seated { n += 1 } }
+    n
+}
+
+// ---- camera ----------------------------------------------------------------
+
+priv fn eye_at(dist: f32, yaw: f32, pitch: f32) -> (math.Vec3, math.Vec3) {
+    let look = math.Vec3.new(0.0, 0.3, -0.5)
+    let (sp, cp) = std.f32.sin_cos(pitch)
+    let (sy, cy) = std.f32.sin_cos(yaw)
+    (look.add(math.Vec3.new(sy * cp, sp, cy * cp).scale(dist)), look)
+}
+
+priv const FOV: f32 = 0.50
+
+priv fn view_of(dist: f32, yaw: f32, pitch: f32, aspect: f32) -> math.Mat4 {
+    let (eye, look) = eye_at(dist, yaw, pitch)
+    math.Mat4.perspective_rh_no(FOV, aspect, 8.0, 260.0).mul(math.Mat4.look_at_rh(eye, look, math.Vec3.Y))
+}
+
+/// Backs the camera off just far enough that the play area fits the window.
+pub fn Game.resize(mut g: Game, aspect: f32) {
+    g.aspect = std.f32.clamp(aspect, 0.3, 4.0)
+    // Upright screens look down more steeply and crop the empty sides of the mat.
+    let tall = std.f32.smoothstep(1.15, 0.6, g.aspect)
+    g.pitch = std.f32.lerp(0.97, 1.16, tall)
+    let crop = 3.0 * tall
+    let lo: f32 = 30.0
+    let hi: f32 = 220.0
+    for k in 0u32..24 {
+        let mid = (lo + hi) * 0.5
+        let m = view_of(mid, 0.0, g.pitch, g.aspect)
+        let fits = true
+        for x in [-19.0 + crop, 20.0 - crop] {
+            for z in [-15.5f32, 14.8] {
+                let c = m.mul_vec4(math.Vec4.new(x, 0.0, z, 1.0))
+                if c.x.abs() > c.w || c.y.abs() > c.w { fits = false }
+            }
+        }
+        if fits { hi = mid } else { lo = mid }
+    }
+    g.dist = hi
+}
+
+pub fn Game.eye(g: Game) -> math.Vec3 { eye_at(g.dist - g.kick.x, g.look_x.x, g.pitch + g.look_y.x).0 }
+pub fn Game.view(g: Game) -> math.Mat4 { view_of(g.dist - g.kick.x, g.look_x.x, g.pitch + g.look_y.x, g.aspect) }
+pub fn Game.focus(g: Game) -> f32 { g.dist - 1.0 }
+
+priv fn Game.ray_at(g: Game, x: f32, y: f32) -> math.Ray {
+    let inv = g.view().try_inverse() ?? math.Mat4.IDENTITY
+    let a = inv.mul_vec4(math.Vec4.new(x, y, -1.0, 1.0))
+    let b = inv.mul_vec4(math.Vec4.new(x, y, 1.0, 1.0))
+    let p = a.truncate().scale(1.0 / a.w)
+    let q = b.truncate().scale(1.0 / b.w)
+    math.Ray.new(p, q.sub(p).normalize_or_zero())
+}
+
+/// Screen-space spot of a point, for tests and captions.
+pub fn Game.project(g: Game, p: math.Vec3) -> math.Vec2 {
+    let c = g.view().mul_vec4(p.extend(1.0))
+    math.Vec2.new(c.x / c.w, c.y / c.w)
+}
+
+// ---- pointer ---------------------------------------------------------------
+
+/// Pointer position in clip space, -1..1 with y up.
+pub fn Game.point(mut g: Game, x: f32, y: f32) {
+    if g.down {
+        let d = math.Vec2.new((x - g.down_x) * g.aspect, y - g.down_y).length()
+        g.travel = std.f32.max(g.travel, d)
+    }
+    g.mx = x
+    g.my = y
+    g.ray = g.ray_at(x, y)
+}
+
+pub fn Game.press(mut g: Game, x: f32, y: f32, reach: f32) {
+    g.down = true
+    g.down_t = g.time
+    g.down_x = x
+    g.down_y = y
+    g.travel = 0.0
+    g.fresh = false
+    g.point(x, y)
+    if g.dealing || g.won { return }
+    if g.held is .Some(i) {
+        g.seek(i)
+        if g.aim is .Some(s) { g.push_in(i, s) }
+        return
+    }
+    if g.under(reach) is .Some(i) { g.grab(i) }
+}
+
+pub fn Game.lift(mut g: Game) {
+    if !g.down { return }
+    g.down = false
+    let .Some(i) = g.held else { return }
+    // A quick click keeps the plug on the pointer; a drag, or a second click, lets it go here.
+    let click = g.time - g.down_t < 0.30 && g.travel < 0.05
+    if g.fresh && click { return }
+    if g.aim is .Some(s) { g.push_in(i, s) } else { g.let_go(i) }
+}
+
+/// Pointer lost: put down whatever is held.
+pub fn Game.cancel(mut g: Game) {
+    g.down = false
+    if g.held is .Some(i) { g.let_go(i) }
+}
+
+priv fn Game.under(g: Game, reach: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score: f32 = 1.0e9
+    for i in 0u64..CABLES {
+        if g.leads[i].mode is .Loose | .Seated {
+            if g.cables.pick(i, g.ray, reach) is .Some(s) && s < score {
+                score = s
+                best = .Some(i)
+            }
+        }
+    }
+    best
+}
+
+priv fn pan_of(x: f32) -> f32 { std.f32.clamp(x / 26.0, -0.8, 0.8) }
+
+priv fn Game.cue(mut g: Game, sfx: u32, gain: f32, x: f32, rate: f32) {
+    g.cues.push(Cue { sfx, gain, pan: pan_of(x), rate })
+}
+
+priv fn Game.grab(mut g: Game, i: u64) {
+    let l = g.leads[i]
+    let was_seated = l.mode is .Seated
+    g.started = true
+    l.mode = .Held
+    l.t = 0.0
+    l.load()
+    if was_seated {
+        l.py.v = 46.0
+        l.stage = 1
+        g.drop.v = 7.0
+        g.lean_z.v = -0.10 * column(l.slot, 1.0)
+        g.cue(SFX_PULL, 0.95, l.tip.x, 1.0)
+    } else {
+        l.stage = 0
+        let rate = 0.96 + 0.08 * g.random()
+        g.cue(SFX_GRAB, 0.8, l.tip.x, rate)
+    }
+    g.leads[i] = l
+    g.held = .Some(i)
+    g.aim = .None
+    g.fresh = true
+}
+
+/// Seeds the pose springs from where the plug is now.
+priv fn Lead.load(mut l: Lead) {
+    l.px = motion.rest(l.tip.x)
+    l.py = motion.rest(l.tip.y)
+    l.pz = motion.rest(l.tip.z)
+    l.ux = motion.rest(l.up.x)
+    l.uy = motion.rest(l.up.y)
+    l.uz = motion.rest(l.up.z)
+}
+
+priv fn Game.push_in(mut g: Game, i: u64, slot: u64) {
+    let l = g.leads[i]
+    l.mode = if g.order[slot] == i { .Plunge } else { .Refused }
+    l.slot = slot
+    l.t = 0.0
+    l.from = l.tip
+    l.stage = 0
+    g.leads[i] = l
+    g.held = .None
+    g.aim = .None
+}
+
+priv fn Game.let_go(mut g: Game, i: u64) {
+    let l = g.leads[i]
+    let v = math.Vec3.new(l.px.v, l.py.v * 0.4, l.pz.v).scale(0.7)
+    let speed = v.length()
+    g.cables.release(i, if speed > 70.0 { v.scale(70.0 / speed) } else { v })
+    l.mode = .Loose
+    l.t = 0.0
+    l.quiet = 0.0
+    g.leads[i] = l
+    g.cables.hit[i] = 0.0
+    g.held = .None
+    g.aim = .None
+}
+
+// ---- the loop --------------------------------------------------------------
+
+pub fn Game.update(mut g: Game, step: f32) {
+    let dt = std.f32.clamp(step, 0.0, 0.05)
+    g.time += dt
+    if g.started && !g.won { g.clock += dt }
+    let was: Vec<Lead> = g.leads.clone()
+    for i in 0u64..CABLES {
+        match g.leads[i].mode {
+            .Held => g.carry(i, dt)
+            .Plunge => g.plunge(i, dt)
+            .Refused => g.refuse(i, dt)
+            .Seated => g.sit(i)
+            .Leaving => g.leave(i, dt)
+            .Loose => {
+                let l = g.leads[i]
+                l.quiet += dt
+                g.leads[i] = l
+            }
+        }
+    }
+    g.acc += dt
+    let n = std.num.min((g.acc / SUBSTEP).to_u32(), 26)
+    g.acc = if n == 26 { 0.0 } else { g.acc - n.to_f32() * SUBSTEP }
+    for s in 0..n {
+        let k = (s + 1).to_f32() / n.to_f32()
+        for i in 0u64..CABLES {
+            if !(g.leads[i].mode is .Loose) {
+                let a = if was[i].mode is .Loose { g.leads[i] } else { was[i] }
+                let up = a.up.lerp(g.leads[i].up, k).normalize_or_zero()
+                g.cables.pin(i, a.tip.lerp(g.leads[i].tip, k), up)
+            }
+        }
+        g.cables.step()
+    }
+    g.cables.reel(dt)
+    g.track_loose()
+    g.listen()
+    g.ambient(dt)
+}
+
+/// Reads loose plugs back from physics and keeps every plug's frame twist-free.
+priv fn Game.track_loose(mut g: Game) {
+    for i in 0u64..CABLES {
+        let l = g.leads[i]
+        if l.mode is .Loose {
+            l.tip = g.cables.p[at(i, TIP)]
+            l.up = g.cables.axis(i)
+        }
+        let s = l.side.sub(l.up.scale(l.side.dot(l.up)))
+        l.side = s.try_normalize() ?? l.up.cross(math.Vec3.X).normalize_or_zero()
+        g.leads[i] = l
+    }
+}
+
+/// Landings: louder and brighter the harder they fall.
+priv fn Game.listen(mut g: Game) {
+    for i in 0u64..CABLES {
+        let hard = g.cables.hit[i]
+        g.cables.hit[i] = 0.0
+        let l = g.leads[i]
+        if hard > 16.0 && l.quiet > 0.09 && l.mode is .Loose {
+            let gain = std.f32.clamp(hard / 95.0, 0.10, 1.0)
+            let pick = (g.random() * 2.99).to_u32()
+            let rate = 0.92 + 0.16 * g.random()
+            g.cue(SFX_DROP + pick, gain, l.tip.x, rate)
+            l.quiet = 0.0
+            g.leads[i] = l
+        }
+    }
+}
+
+priv fn Game.seek(mut g: Game, i: u64) {
+    let best: Option<u64> = .None
+    let score: f32 = 1.05
+    let far = g.ray.at(160.0)
+    for s in 0u64..CABLES {
+        if g.taken(s) { continue }
+        let h = g.mouth(s)
+        let near = math.closest_seg_seg(g.ray.origin, far, h, h.add(math.Vec3.new(0.0, 4.4, 0.0)))
+        // Whichever hole already has the plug holds on a little longer.
+        let keep: f32 = if g.aim is .Some(a) && a == s { 0.35 } else { 0.0 }
+        let d = near.point_a.distance(near.point_b) - keep
+        if d < score {
+            score = d
+            best = .Some(s)
+        }
+    }
+    if best is .Some(s) && !(g.aim is .Some(a) && a == s) {
+        g.cue(SFX_LOCK, 0.7, column(s, BOX_PITCH), if g.order[s] == i { 1.0 } else { 0.8 })
+    }
+    g.aim = best
+}
+
+/// Floating on the pointer: position trails the hand, and the plug swings behind its own motion.
+priv fn Game.carry(mut g: Game, i: u64, dt: f32) {
+    let l = g.leads[i]
+    l.t += dt
+    if l.stage == 0 || l.t > 0.16 { g.seek(i) }
+    let y = HOVER_Y
+    let spot = math.Vec3.ZERO
+    for k in 0u32..2 {
+        let d = std.f32.min(g.ray.dir.y, -0.05)
+        spot = g.ray.at((y - g.ray.origin.y) / d)
+        // Clear the board's knobs when passing over it.
+        let over = std.f32.smoothstep(BOARD_Z + BOARD_HZ + 2.0, BOARD_Z + BOARD_HZ - 2.5, spot.z) * std.f32.smoothstep(BOARD_HX + 3.0, BOARD_HX, spot.x.abs())
+        y = HOVER_Y + 2.6 * over
+    }
+    spot.x = std.f32.clamp(spot.x, -20.0, 20.0)
+    spot.z = std.f32.clamp(spot.z, -14.0, 13.6)
+    let bob = std.f32.sin(g.time * 2.7) * 0.13
+    let up = math.Vec3.new(
+        std.f32.clamp(l.px.v * 0.017, -0.75, 0.75) + 0.05 * std.f32.sin(g.time * 1.9),
+        1.0,
+        std.f32.clamp(l.pz.v * 0.017, -0.75, 0.75) - 0.09 + 0.05 * std.f32.cos(g.time * 1.6),
+    ).normalize_or_zero()
+    let tip = spot.add(math.Vec3.new(0.0, bob, 0.0)).sub(l.up.scale(PLUG_GRIP))
+    let spring = FOLLOW
+    if g.aim is .Some(s) {
+        let f = g.box_frame()
+        up = f.transform_vector3(math.Vec3.Y)
+        // Hold a little of the hand's pull, so the magnet feels elastic rather than glued.
+        let h = g.mouth(s).add(up.scale(LINE_UP + bob * 0.35))
+        let tug = spot.sub(h)
+        tip = h.add(math.Vec3.new(tug.x, 0.0, tug.z).scale(0.10))
+        spring = MAGNET
+    }
+    motion.retarget(mut l.px, tip.x)
+    motion.retarget(mut l.py, tip.y)
+    motion.retarget(mut l.pz, tip.z)
+    motion.retarget(mut l.ux, up.x)
+    motion.retarget(mut l.uy, up.y)
+    motion.retarget(mut l.uz, up.z)
+    motion.advance(mut l.px, spring, dt, 0.0)
+    motion.advance(mut l.py, spring, dt, 0.0)
+    motion.advance(mut l.pz, spring, dt, 0.0)
+    let swing = if g.aim is .Some(_) { MAGNET } else { SWING }
+    motion.advance(mut l.ux, swing, dt, 0.0)
+    motion.advance(mut l.uy, swing, dt, 0.0)
+    motion.advance(mut l.uz, swing, dt, 0.0)
+    l.tip = math.Vec3.new(l.px.x, l.py.x, l.pz.x)
+    l.up = math.Vec3.new(l.ux.x, l.uy.x, l.uz.x).try_normalize() ?? math.Vec3.Y
+    g.leads[i] = l
+}
+
+/// Height of the tip over the hole's mouth through the insertion: draw back, drive in, meet the
+/// contact spring, then snap past it onto the shoulder.
+pub fn plunge_depth(t: f32) -> f32 {
+    if t < 0.10 {
+        LINE_UP + 0.5 * motion.ease_at(motion.Ease.snap(), t / 0.10)
+    } else if t < 0.185 {
+        let k = (t - 0.10) / 0.085
+        std.f32.lerp(LINE_UP + 0.5, -1.95, k * k)
+    } else if t < 0.235 {
+        std.f32.lerp(-1.95, -2.10, (t - 0.185) / 0.05)
+    } else {
+        let k = std.f32.min(1.0, (t - 0.235) / 0.035)
+        std.f32.lerp(-2.10, -PLUG_SHOULDER, k * k)
+    }
+}
+
+priv fn Game.above(g: Game, l: Lead, depth: f32) -> (math.Vec3, math.Vec3) {
+    let up = g.box_frame().transform_vector3(math.Vec3.Y)
+    let line = g.mouth(l.slot).add(up.scale(depth))
+    let k = std.f32.smoothstep(0.0, 0.085, l.t)
+    (l.from.lerp(line, k), l.up.lerp(up, std.f32.max(k, 0.25)).normalize_or_zero())
+}
+
+priv fn Game.plunge(mut g: Game, i: u64, dt: f32) {
+    let l = g.leads[i]
+    l.t += dt
+    let (tip, up) = g.above(l, plunge_depth(l.t))
+    l.tip = tip
+    l.up = up
+    let x = column(l.slot, BOX_PITCH)
+    if l.stage == 0 && l.t > 0.12 {
+        l.stage = 1
+        g.cue(SFX_SCRAPE, 0.8, x, 1.0)
+    }
+    if l.t >= 0.27 {
+        l.mode = .Seated
+        l.t = 0.0
+        g.leads[i] = l
+        g.land(i, l.slot)
+        return
+    }
+    g.leads[i] = l
+}
+
+/// The payoff: everything that happens on the frame a plug seats.
+priv fn Game.land(mut g: Game, i: u64, slot: u64) {
+    let x = column(slot, BOX_PITCH)
+    g.cue(SFX_SEAT + i.to_u32(), 1.0, x, 1.0)
+    g.pulse[slot] = 0.0
+    g.drop.v = -5.5
+    g.lean_x.v = 0.42
+    g.lean_z.v = -0.095 * x
+    if !g.calm { g.kick.v = 16.0 }
+    let twist = g.random() * 2.0 - 1.0
+    g.cables.jolt(i, math.Vec3.new(34.0 * twist, 58.0, -30.0))
+    let mouth = g.mouth(slot)
+    let n: u32 = if g.calm { 6 } else { 22 }
+    for k in 0..n {
+        let a = (k.to_f32() + g.random()) / n.to_f32() * motion.TAU
+        let r = 7.0 + 9.0 * g.random()
+        g.sparks.push(Spark {
+            p: mouth.add(math.Vec3.new(std.f32.cos(a) * 0.55, 0.05, std.f32.sin(a) * 0.55))
+            v: math.Vec3.new(std.f32.cos(a) * r, 7.0 + 13.0 * g.random(), std.f32.sin(a) * r)
+            life: 0.75 + 0.35 * g.random(), hue: i
+        })
+    }
+    if g.seated() == CABLES {
+        g.won = true
+        g.won_t = 0.0
+    }
+}
+
+priv fn Game.refuse(mut g: Game, i: u64, dt: f32) {
+    let l = g.leads[i]
+    l.t += dt
+    let jam: f32 = -0.42
+    let depth = if l.t < 0.10 {
+        plunge_depth(l.t)
+    } else if l.t < 0.15 {
+        std.f32.lerp(LINE_UP + 0.5, jam, std.f32.pow((l.t - 0.10) / 0.05, 2.0))
+    } else if l.t < 0.36 {
+        jam + 0.05 * std.f32.sin(l.t * 90.0)
+    } else {
+        std.f32.lerp(jam, LINE_UP + 0.9, motion.ease_at(motion.Ease.snap(), std.f32.min(1.0, (l.t - 0.36) / 0.16)))
+    }
+    let (tip, up) = g.above(l, depth)
+    let shake: f32 = if l.t > 0.15 && l.t < 0.45 { std.f32.sin((l.t - 0.15) * 78.0) * std.f32.exp(-(l.t - 0.15) * 8.0) } else { 0.0 }
+    l.tip = tip
+    // Pivots on the jammed tip.
+    l.up = up.add(math.Vec3.new(shake * 0.13, 0.0, 0.0)).normalize_or_zero()
+    if l.stage == 0 && l.t > 0.145 {
+        l.stage = 1
+        g.cue(SFX_REJECT, 0.9, column(l.slot, BOX_PITCH), 1.0)
+        g.alarm[l.slot] = 1.0
+        g.drop.v = -2.4
+        g.lean_x.v = 0.2
+        if !g.calm { g.kick.v = 5.0 }
+    }
+    if l.t > 0.50 {
+        l.mode = .Held
+        l.t = 0.0
+        l.stage = 0
+        l.load()
+        g.leads[i] = l
+        g.held = .Some(i)
+        g.fresh = g.down
+        // Back in the hand, but not straight back into the same hole.
+        g.aim = .Some(l.slot)
+        return
+    }
+    g.leads[i] = l
+}
+
+priv fn Game.sit(mut g: Game, i: u64) {
+    let l = g.leads[i]
+    let f = g.box_frame()
+    l.up = f.transform_vector3(math.Vec3.Y)
+    l.tip = g.mouth(l.slot).sub(l.up.scale(PLUG_SHOULDER))
+    g.leads[i] = l
+}
+
+/// Everything that affects the picture, camera first (`EYE` floats). Comparing two of these tells
+/// whether a frame needs drawing at all.
+pub fn Game.visible(g: Game, mut out: Vec<f32>) {
+    out.clear()
+    let e = g.eye()
+    for x in [e.x, e.y, e.z] { out.push(x) }
+    for p in g.cables.p {
+        out.push(p.x)
+        out.push(p.y)
+        out.push(p.z)
+    }
+    for x in [g.drop.x, g.lean_x.x * 6.0, g.lean_z.x * 6.0] { out.push(x) }
+    for i in 0u64..CABLES {
+        let c = g.slot_rgb[i]
+        for x in [c.x, c.y, c.z, g.glow[i].x, g.warm[i].x, g.alarm[i], g.lamp[i], std.f32.min(g.pulse[i], 1.5)] { out.push(x) }
+    }
+    out.push(if g.sparks.len() > 0 { g.time } else { 0.0 })
+}
+
+/// Clears the holes one after another, throws each plug back to its corner and deals new colours.
+pub fn Game.deal(mut g: Game) {
+    if g.dealing { return }
+    g.dealing = true
+    if g.held is .Some(i) { g.let_go(i) }
+    let k: f32 = 0.0
+    for s in 0u64..CABLES {
+        for i in 0u64..CABLES {
+            let l = g.leads[i]
+            if (l.mode is .Seated) && l.slot == s {
+                l.mode = .Leaving
+                l.t = -0.11 * k
+                l.stage = 0
+                g.leads[i] = l
+                k += 1.0
+            }
+        }
+    }
+}
+
+priv fn Game.leave(mut g: Game, i: u64, dt: f32) {
+    let l = g.leads[i]
+    l.t += dt
+    let up = g.box_frame().transform_vector3(math.Vec3.Y)
+    let top = g.mouth(l.slot).add(up.scale(0.7))
+    if l.t < POP {
+        let out = std.f32.clamp(l.t / POP, 0.0, 1.0)
+        l.up = up
+        l.tip = g.mouth(l.slot).add(up.scale(std.f32.lerp(-PLUG_SHOULDER, 0.7, out * out)))
+    } else {
+        // Tossed home: a lob that tips the plug over onto its side, let go just above the mat.
+        let r = rest_pose(i)
+        let k = std.f32.min(1.0, (l.t - POP) / LOB)
+        let home = math.Vec3.new(r.tip.x, 1.3, r.tip.y)
+        let lie = math.Vec3.new(-r.dir.x, 0.25, -r.dir.y).normalize_or_zero()
+        l.tip = top.lerp(home, k)
+        l.tip.y += 4.2 * 4.0 * k * (1.0 - k)
+        l.up = up.lerp(lie, std.f32.smoothstep(0.15, 1.0, k)).normalize_or_zero()
+        if k >= 1.0 {
+            g.cables.release(i, home.sub(top).scale(0.35 / LOB).add(math.Vec3.new(0.0, -26.0, 0.0)))
+            l.mode = .Loose
+            l.quiet = 0.0
+            g.cables.hit[i] = 0.0
+        }
+    }
+    if l.t > 0.0 && l.stage == 0 {
+        l.stage = 1
+        g.cue(SFX_PULL, 0.75, l.tip.x, 0.9 + 0.05 * l.slot.to_f32())
+        g.drop.v = 5.0
+    }
+    g.leads[i] = l
+}
+
+/// Shuffles which colour each hole wants, never repeating the last deal.
+priv fn Game.shuffle(mut g: Game) {
+    let was = g.order.clone()
+    let same = true
+    while same {
+        for k in 1u64..CABLES {
+            let a = CABLES - k
+            let b = std.num.min((g.random() * (a + 1).to_f32()).to_u64(), a)
+            let t = g.order[a]
+            g.order[a] = g.order[b]
+            g.order[b] = t
+        }
+        same = was == g.order
+    }
+}
+
+/// Glow, lamps, sparks, flinch and camera.
+priv fn Game.ambient(mut g: Game, dt: f32) {
+    motion.advance(mut g.drop, FLINCH, dt, 0.0)
+    motion.advance(mut g.lean_x, FLINCH, dt, 0.0)
+    motion.advance(mut g.lean_z, FLINCH, dt, 0.0)
+    motion.advance(mut g.kick, motion.Spring { duration: 0.34, bounce: 0.30 }, dt, 0.0)
+    let drift: f32 = if g.calm { 0.0 } else { 1.0 }
+    motion.retarget(mut g.look_x, g.mx * 0.055 * drift)
+    motion.retarget(mut g.look_y, g.my * 0.022 * drift)
+    motion.advance(mut g.look_x, motion.DRIFT.enter, dt, 0.0)
+    motion.advance(mut g.look_y, motion.DRIFT.enter, dt, 0.0)
+
+    let before = g.hover
+    g.hover = if g.held is .None && !g.dealing && !g.won && !g.down { g.under(0.12) } else { .None }
+    if g.hover is .Some(i) && !(before is .Some(j) && j == i) { g.cue(SFX_HOVER, 0.35, g.leads[i].tip.x, 1.0 + 0.06 * i.to_f32()) }
+    for i in 0u64..CABLES {
+        let hot: f32 = if g.hover is .Some(h) && h == i { 1.0 } else if g.held is .Some(h) && h == i { 0.45 } else { 0.0 }
+        motion.retarget(mut g.warm[i], hot)
+        motion.advance(mut g.warm[i], GLOW, dt, 0.0)
+    }
+    if g.dealing {
+        let left = false
+        for l in g.leads { if l.mode is .Leaving { left = true } }
+        if !left {
+            g.dealing = false
+            g.won = false
+            g.won_t = 0.0
+            g.clock = 0.0
+            g.started = false
+            g.round += 1
+            g.shuffle()
+        }
+    }
+    if g.won && !g.dealing {
+        let was = g.won_t
+        g.won_t += dt
+        if was < 0.42 && g.won_t >= 0.42 { g.cue(SFX_WIN, 0.85, 0.0, 1.0) }
+    }
+    for s in 0u64..CABLES {
+        let want: f32 = 0.0
+        if g.held is .Some(i) && g.order[s] == i { want = 0.55 + 0.12 * std.f32.sin(g.time * 5.0) }
+        if g.aim is .Some(a) && a == s { want = if want > 0.0 { 1.25 } else { 0.35 } }
+        for l in g.leads { if (l.mode is .Plunge) && l.slot == s { want = 1.4 } }
+        motion.retarget(mut g.glow[s], want)
+        motion.advance(mut g.glow[s], GLOW, dt, 0.0)
+        g.pulse[s] = std.f32.min(99.0, g.pulse[s] + dt)
+        g.alarm[s] = std.f32.max(0.0, g.alarm[s] - dt * 2.2)
+        let on = g.taken(s) && g.pulse[s] < 98.0
+        let level: f32 = if on { 0.85 + 1.4 * std.f32.exp(-g.pulse[s] * 5.0) } else { 0.0 }
+        if g.won && g.won_t > 0.35 {
+            // Lamps chase along the row, then breathe together.
+            let wave = std.f32.sin((g.won_t - 0.35) * 9.0 - s.to_f32() * 0.9)
+            let fade = std.f32.exp(-(g.won_t - 0.35) * 0.55)
+            level = 0.85 + 1.1 * fade * std.f32.max(0.0, wave) + 0.12 * fade * std.f32.sin(g.won_t * 2.4)
+        }
+        g.lamp[s] += (level - g.lamp[s]) * (1.0 - std.f32.exp(-dt * 26.0))
+        g.slot_rgb[s] = g.slot_rgb[s].lerp(hue_rgb(g.order[s]), 1.0 - std.f32.exp(-dt * 7.0))
+    }
+    g.lamp[6] = 0.9
+    for s in mut g.sparks {
+        s.life -= dt * 1.5
+        s.v = s.v.scale(1.0 - 2.2 * dt).add(math.Vec3.new(0.0, -42.0 * dt, 0.0))
+        s.p = s.p.add(s.v.scale(dt))
+        if s.p.y < BOX_H + 0.05 && s.v.y < 0.0 && s.p.x.abs() < BOX_HX && (s.p.z - BOX_Z).abs() < BOX_HZ {
+            s.p.y = BOX_H + 0.05
+            s.v.y = -s.v.y * 0.45
+        }
+    }
+    g.sparks.retain { s => s.life > 0.0 }
+}

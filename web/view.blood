@@ -1,0 +1,412 @@
+/// The renderer: soft-shadowed sun, ambient occlusion, a multisampled HDR pass, bloom, a touch of
+/// lens blur and tone mapping.
+namespace patchbay.web
+
+priv const SHADOW: u32 = 2048
+priv const LEVELS: u64 = 5
+
+priv struct Shapes {
+    board: u32
+    box_: u32
+    desk: u32
+    cords: u32
+    plugs: Vec<u32>
+}
+
+pub struct View {
+    scene: u32
+    cord: u32
+    scene_depth: u32
+    cord_depth: u32
+    sparks: u32
+    ao: u32
+    blur: u32
+    down: u32
+    up: u32
+    last: u32
+    time: u32
+    out: u32
+    /// Two screen-sized histories, used in turn; `old` is the one written last.
+    past: Vec<u32>
+    old: u64
+    /// Unjittered camera of the last frame, and frames drawn since anything moved or was resized.
+    prev: math.Mat4
+    still: u32
+    fresh: bool
+    tick: u32
+    /// Where each cable's plug and cord were last frame, and how much they stir now.
+    spots: Vec<math.Vec3>
+    stir: Vec<f32>
+    ldr: u32
+    screen_w: u32
+    screen_h: u32
+    fine: Shapes
+    /// Coarse stand-ins for the depth-only passes, which cannot show surface detail.
+    plain: Shapes
+    atlas: u32
+    wood: u32
+    wood_n: u32
+    nut: u32
+    nut_n: u32
+    curve: u32
+    shadow: u32
+    w: u32
+    h: u32
+    msaa: u32
+    hdr: u32
+    depth: u32
+    ao_a: u32
+    ao_b: u32
+    soft: u32
+    downs: Vec<u32>
+    ups: Vec<u32>
+    rows: Vec<f32>
+    dots: Vec<f32>
+}
+
+priv fn build(vs: str, fs: str) -> u32 needs { Gl } { Gl.program(std.bytes.of_str(vs), std.bytes.of_str(fs)) }
+priv fn upload(m: patchbay.Mesh, plain: bool) -> u32 needs { Gl } {
+    if !plain { return Gl.mesh(m.verts, m.idx, 0) }
+    let (p, i) = m.silhouette(0.13)
+    Gl.mesh(p, i, 2)
+}
+priv fn shapes(plain: bool) -> Shapes needs { Gl } {
+    // Ring 159 is the last, so the coarse step must divide it.
+    let (cv, ci) = if plain { cord_mesh(3, 9) } else { cord_mesh(1, SIDES) }
+    let plugs: Vec<u32> = []
+    for h in patchbay.HUES { plugs.push(upload(patchbay.plug(h), plain)) }
+    Shapes {
+        board: upload(patchbay.board(), plain), box_: upload(patchbay.box_body(), plain), desk: upload(patchbay.desk(), plain)
+        cords: Gl.mesh(cv, ci, 1), plugs
+    }
+}
+
+pub fn View.new() -> View needs { Gl } {
+    View {
+        scene: build(SCENE_VS, SCENE_FS), cord: build(CORD_VS, CORD_FS)
+        scene_depth: build(SCENE_VS, DEPTH_FS), cord_depth: build(CORD_VS, DEPTH_FS)
+        sparks: build(SPARK_VS, SPARK_FS), ao: build(FULL_VS, AO_FS), blur: build(FULL_VS, BLUR_FS)
+        down: build(FULL_VS, DOWN_FS), up: build(FULL_VS, UP_FS), last: build(FULL_VS, FINAL_FS), time: build(FULL_VS, TIME_FS), out: build(FULL_VS, OUT_FS), past: [], old: 0, prev: math.Mat4.IDENTITY, still: 0, fresh: true, tick: 0, spots: [], stir: Vec.filled(patchbay.CABLES, 0.0), ldr: 0, screen_w: 0, screen_h: 0
+        fine: shapes(false), plain: shapes(true)
+        atlas: 0, wood: 0, wood_n: 0, nut: 0, nut_n: 0
+        curve: 0, shadow: Gl.target(SHADOW, SHADOW, 0)
+        w: 0, h: 0, msaa: 0, hdr: 0, depth: 0, ao_a: 0, ao_b: 0, soft: 0, downs: [], ups: [], rows: [], dots: []
+    }
+}
+
+/// Slow texture work, one piece per call so the page can paint in between.
+pub fn View.bake(mut v: View, piece: u32) needs { Gl } {
+    match piece {
+        0 => {
+            let a = patchbay.bake_atlas()
+            v.atlas = Gl.image(patchbay.ATLAS, patchbay.ATLAS, 0, a.px)
+        }
+        1 => {
+            let s = patchbay.bake_skin("oak_quartersawn", 1024, 11)
+            v.wood = Gl.image(1024, 1024, 1, s.albedo)
+            v.wood_n = Gl.image(1024, 1024, 1, s.normal)
+        }
+        _ => {
+            let s = patchbay.bake_skin("walnut_dark", 512, 5)
+            v.nut = Gl.image(512, 512, 1, s.albedo)
+            v.nut_n = Gl.image(512, 512, 1, s.normal)
+        }
+    }
+}
+
+/// `w` x `h` is the size to render at, up to the screen's own `sw` x `sh`.
+pub fn View.resize(mut v: View, w: u32, h: u32, sw: u32, sh: u32) needs { Gl } {
+    if sw != v.screen_w || sh != v.screen_h {
+        for t in v.past { Gl.free(t) }
+        v.past = [Gl.target(sw, sh, 2), Gl.target(sw, sh, 2)]
+        v.fresh = true
+    }
+    v.screen_w = sw
+    v.screen_h = sh
+    if w == v.w && h == v.h { return }
+    for t in [v.msaa, v.hdr, v.depth, v.ao_a, v.ao_b, v.soft, v.ldr] { if t != 0 { Gl.free(t) } }
+    for t in v.downs { Gl.free(t) }
+    for t in v.ups { Gl.free(t) }
+    v.downs.clear()
+    v.ups.clear()
+    v.w = w
+    v.h = h
+    let hw = std.num.max(1, w / 2)
+    let hh = std.num.max(1, h / 2)
+    v.msaa = Gl.target(w, h, 3)
+    v.hdr = Gl.target(w, h, 2)
+    v.depth = Gl.target(hw, hh, 0)
+    v.ao_a = Gl.target(hw, hh, 1)
+    v.ao_b = Gl.target(hw, hh, 1)
+    v.soft = Gl.target(hw, hh, 2)
+    v.ldr = Gl.target(w, h, 4)
+    for k in 0u32..LEVELS.to_u32() {
+        let (a, b) = v.level(k)
+        v.downs.push(Gl.target(a, b, 2))
+        v.ups.push(Gl.target(a, b, 2))
+    }
+}
+
+priv fn View.level(v: View, k: u32) -> (u32, u32) {
+    (std.num.max(1, v.w >> (k + 1)), std.num.max(1, v.h >> (k + 1)))
+}
+
+// Uniform shorthands.
+priv fn set(name: str, kind: u32, xs: [f32]) needs { Gl } { Gl.floats(std.bytes.of_str(name), kind, xs) }
+priv fn tex(name: str, unit: u32, t: u32) needs { Gl } { Gl.bind(std.bytes.of_str(name), unit, t) }
+
+priv fn flat(m: math.Mat4) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(16)
+    for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] {
+        out.push(c.x)
+        out.push(c.y)
+        out.push(c.z)
+        out.push(c.w)
+    }
+    move out
+}
+
+priv fn plug_frame(l: patchbay.Lead) -> math.Mat4 {
+    let z = l.side.cross(l.up)
+    math.Mat4.from_mat3_translation(math.Mat3.from_cols(l.side, l.up, z), l.tip)
+}
+
+/// Every solid object with whichever scene program is bound.
+priv fn View.solids(v: View, g: patchbay.Game, colour: bool) needs { Gl } {
+    let s = if colour { v.fine } else { v.plain }
+    if colour {
+        set("uWarm", 1, [0.0f32])
+        set("uMove", 1, [0.0f32])
+    }
+    set("uModel", 16, flat(math.Mat4.IDENTITY))
+    Gl.draw(s.board, 1)
+    set("uModel", 16, flat(g.box_frame().to_mat4()))
+    Gl.draw(s.box_, 1)
+    for i in 0u64..patchbay.CABLES {
+        if colour {
+            set("uWarm", 1, [g.warm[i].x])
+            set("uMove", 1, [v.stir[i]])
+        }
+        set("uModel", 16, flat(plug_frame(g.leads[i])))
+        Gl.draw(s.plugs[i], 1)
+    }
+    // The desk fills the screen, so it goes last and is shaded only where it shows.
+    if colour {
+        set("uWarm", 1, [0.0f32])
+        set("uMove", 1, [0.0f32])
+    }
+    set("uModel", 16, flat(math.Mat4.IDENTITY))
+    Gl.draw(s.desk, 1)
+}
+
+priv fn View.silhouettes(v: View, g: patchbay.Game, eye: math.Mat4) needs { Gl } {
+    Gl.use_program(v.scene_depth)
+    set("uVP", 16, flat(eye))
+    v.solids(g, false)
+    Gl.use_program(v.cord_depth)
+    set("uVP", 16, flat(eye))
+    tex("uCurve", 0, v.curve)
+    Gl.draw(v.plain.cords, patchbay.CABLES.to_u32())
+}
+
+/// Low-discrepancy sequence for the sub-pixel offsets.
+priv fn halton(n: u32, base: u32) -> f32 {
+    let f: f32 = 1.0
+    let r: f32 = 0.0
+    let i = n
+    while i > 0 {
+        f /= base.to_f32()
+        r += f * (i % base).to_f32()
+        i /= base
+    }
+    r
+}
+
+/// Marks the cables that moved since the last frame; their past is a poor guide.
+priv fn View.watch(mut v: View, g: patchbay.Game) {
+    let now: Vec<math.Vec3> = []
+    for i in 0u64..patchbay.CABLES {
+        for k in [8u64, 16, 24, patchbay.TAIL, patchbay.TIP] { now.push(g.cables.p[patchbay.at(i, k)]) }
+    }
+    for i in 0u64..patchbay.CABLES {
+        let most: f32 = 0.0
+        if v.spots.len() == now.len() {
+            for k in 0u64..5 { most = std.f32.max(most, now[i * 5 + k].sub(v.spots[i * 5 + k]).length()) }
+        }
+        v.stir[i] = std.f32.clamp(most * 25.0, 0.0, 1.0)
+    }
+    v.spots = move now
+}
+
+/// How many frames a still picture keeps refining before the renderer rests.
+pub const SETTLE: u32 = 32
+
+/// `moved` is false when only the camera changed, which leaves the shadow map as it was.
+pub fn View.frame(mut v: View, g: patchbay.Game, moved: bool, turned: bool) needs { Gl } {
+    let sun = math.Vec3.new(-0.50, 0.80, -0.30).normalize_or_zero()
+    let centre = math.Vec3.new(0.0, 0.0, -2.0)
+    let sun_vp = math.Mat4.orthographic_rh_no(-30.0, 30.0, -30.0, 30.0, 5.0, 95.0).mul(math.Mat4.look_at_rh(centre.add(sun.scale(50.0)), centre, math.Vec3.Z))
+    let clean = g.view()
+    v.tick = (v.tick + 1) % 32
+    let jx = halton(v.tick + 1, 2) - 0.5
+    let jy = halton(v.tick + 1, 3) - 0.5
+    let vp = math.Mat4.from_translation(math.Vec3.new(2.0 * jx / v.w.to_f32(), 2.0 * jy / v.h.to_f32(), 0.0)).mul(clean)
+    v.still = if moved || turned { 0 } else { v.still + 1 }
+    v.watch(g)
+    let eye = g.eye()
+    let inv = flat(vp.try_inverse() ?? math.Mat4.IDENTITY)
+    let eye3 = [eye.x, eye.y, eye.z]
+
+    Gl.state(true, false)
+    if moved {
+        sweep(g.cables, mut v.rows)
+        v.curve = Gl.table(v.curve, RINGS, 18, v.rows)
+        Gl.into(v.shadow, true)
+        v.silhouettes(g, sun_vp)
+    }
+    Gl.into(v.depth, true)
+    v.silhouettes(g, vp)
+
+    let half = [(v.w / 2).to_f32(), (v.h / 2).to_f32()]
+    Gl.state(false, false)
+    Gl.into(v.ao_a, false)
+    Gl.use_program(v.ao)
+    tex("uDepth", 0, v.depth)
+    tex("uShadow", 1, v.shadow)
+    set("uSunVP", 16, flat(sun_vp))
+    set("uInv", 16, inv)
+    set("uSize", 2, half)
+    // World reach of 2.1 units as a fraction of the view height.
+    set("uReach", 1, [2.1 / (g.focus() * 0.51)])
+    Gl.full()
+    Gl.into(v.ao_b, false)
+    Gl.use_program(v.blur)
+    tex("uTex", 0, v.ao_a)
+    tex("uDepth", 1, v.depth)
+    set("uSize", 2, half)
+    Gl.full()
+
+    let hues: Vec<f32> = []
+    let slots: Vec<f32> = []
+    let words: Vec<f32> = []
+    let glow: Vec<f32> = []
+    let hot: Vec<f32> = []
+    for i in 0u64..patchbay.CABLES {
+        let h = patchbay.hue_rgb(i)
+        let s = g.slot_rgb[i]
+        for x in [h.x, h.y, h.z] { hues.push(x) }
+        for x in [s.x, s.y, s.z] { slots.push(x) }
+        words.push(g.order[i].to_f32())
+        glow.push(g.glow[i].x)
+        hot.push(g.warm[i].x)
+    }
+
+    Gl.state(true, false)
+    Gl.into(v.msaa, true)
+    for p in [v.scene, v.cord] {
+        Gl.use_program(p)
+        set("uVP", 16, flat(vp))
+        set("uEye", 3, eye3)
+        set("uSun", 3, [sun.x, sun.y, sun.z])
+        set("uPx", 2, [1.0 / v.w.to_f32(), 1.0 / v.h.to_f32()])
+        set("uHue", 3, hues)
+        set("uFine", 1, [std.f32.min(v.w.to_f32() / v.screen_w.to_f32(), 1.0)])
+        tex("uAO", 1, v.ao_b)
+        tex("uHalf", 7, v.depth)
+    }
+    tex("uCurve", 2, v.curve)
+    set("uHot", 1, hot)
+    set("uStir", 1, v.stir)
+    Gl.draw(v.fine.cords, patchbay.CABLES.to_u32())
+    Gl.use_program(v.scene)
+    tex("uDecal", 2, v.atlas)
+    tex("uWood", 3, v.wood)
+    tex("uWoodN", 4, v.wood_n)
+    tex("uNut", 5, v.nut)
+    tex("uNutN", 6, v.nut_n)
+    set("uSlot", 3, slots)
+    set("uWord", 1, words)
+    set("uGlow", 1, glow)
+    set("uPulse", 1, g.pulse)
+    set("uAlarm", 1, g.alarm)
+    set("uLamp", 1, g.lamp)
+    v.solids(g, true)
+    if g.sparks.len() > 0 {
+        v.dots.clear()
+        for s in g.sparks {
+            let c = patchbay.hue_rgb(s.hue).scale(5.0).add(math.Vec3.splat(0.35))
+            let k = std.f32.clamp(s.life * 1.6, 0.0, 1.0)
+            for x in [s.p.x, s.p.y, s.p.z, 0.10 + 0.16 * k, c.x, c.y, c.z, k * 2.2] { v.dots.push(x) }
+        }
+        Gl.state(true, true)
+        Gl.use_program(v.sparks)
+        set("uVP", 16, flat(vp))
+        set("uScale", 1, [v.h.to_f32() * 1.95])
+        Gl.points(v.dots)
+    }
+    Gl.resolve(v.msaa, v.hdr)
+
+    Gl.state(false, false)
+    Gl.use_program(v.down)
+    let from = v.hdr
+    let (fw, fh) = (v.w, v.h)
+    for k in 0u64..LEVELS {
+        Gl.into(v.downs[k], false)
+        tex("uTex", 0, from)
+        set("uSize", 2, [fw.to_f32(), fh.to_f32()])
+        set("uPacked", 1, [if k == 0 { 1.0f32 } else { 0.0 }])
+        Gl.full()
+        from = v.downs[k]
+        let (nw, nh) = v.level(k.to_u32())
+        fw = nw
+        fh = nh
+    }
+    Gl.use_program(v.up)
+    for n in 1u64..LEVELS {
+        let k = LEVELS - 1 - n
+        let (w, h) = v.level(k.to_u32() + 1)
+        Gl.into(v.ups[k], false)
+        tex("uTex", 0, if n == 1 { v.downs[k + 1] } else { v.ups[k + 1] })
+        tex("uBase", 1, v.downs[k])
+        set("uSize", 2, [w.to_f32(), h.to_f32()])
+        Gl.full()
+    }
+    let (sw, sh) = v.level(1)
+    Gl.into(v.soft, false)
+    tex("uTex", 0, v.downs[1])
+    tex("uBase", 1, v.downs[0])
+    set("uSize", 2, [sw.to_f32(), sh.to_f32()])
+    Gl.full()
+
+    Gl.into(v.ldr, false)
+    Gl.use_program(v.last)
+    tex("uTex", 0, v.hdr)
+    tex("uBloom", 1, v.ups[0])
+    tex("uSoft", 2, v.soft)
+    tex("uDepth", 3, v.depth)
+    set("uInv", 16, inv)
+    Gl.full()
+    let next = 1 - v.old
+    Gl.into(v.past[next], false)
+    Gl.use_program(v.time)
+    tex("uTex", 0, v.ldr)
+    tex("uDepth", 1, v.depth)
+    tex("uPast", 2, v.past[v.old])
+    set("uInv", 16, flat(clean.try_inverse() ?? math.Mat4.IDENTITY))
+    set("uPrev", 16, flat(if v.fresh { clean } else { v.prev }))
+    set("uSize", 2, [v.w.to_f32(), v.h.to_f32()])
+    set("uOut", 2, [v.screen_w.to_f32(), v.screen_h.to_f32()])
+    set("uJit", 2, [jx, jy])
+    // A few frames after everything stops, trust the past completely and simply average.
+    let free = v.still > 3
+    set("uFree", 1, [if free { 1.0f32 } else { 0.0 }])
+    set("uHold", 1, [if v.fresh { 0.0f32 } else if free { 30.0 } else { 9.0 }])
+    Gl.full()
+    v.old = next
+    v.prev = clean
+    v.fresh = false
+    Gl.into(0, false)
+    Gl.use_program(v.out)
+    tex("uTex", 0, v.past[next])
+    Gl.full()
+}

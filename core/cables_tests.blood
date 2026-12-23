@@ -1,0 +1,39 @@
+namespace patchbay
+
+priv fn settle(mut c: Cables, seconds: f32) {
+    let n = (seconds / SUBSTEP).to_u32()
+    for k in 0..n {
+        if k % 8 == 0 { c.reel(SUBSTEP * 8.0) }
+        c.step()
+    }
+}
+
+test "loose cables settle on the mat, still and above it" {
+    let c = Cables.new()
+    settle(mut c, 3.0)
+    let low: f32 = 9.0
+    for p in c.p { low = std.f32.min(low, p.y) }
+    let was = c.p.clone()
+    settle(mut c, 1.0)
+    let drift: f32 = 0.0
+    for j in 0..was.len() { drift = std.f32.max(drift, was[j].distance(c.p[j])) }
+    assert low > 0.15 && drift < 0.12
+}
+
+test "a plug stays rigid and its cord keeps its length" {
+    let c = Cables.new()
+    settle(mut c, 1.0)
+    for k in 0u32..600 {
+        let t = k.to_f32() * SUBSTEP
+        c.pin(0, math.Vec3.new(-4.0 + 12.0 * std.f32.sin(t * 9.0), 5.0, 6.0), math.Vec3.Y)
+        if k % 8 == 0 { c.reel(SUBSTEP * 8.0) }
+        c.step()
+    }
+    let cord: f32 = 0.0
+    for k in 0u64..TAIL { cord += c.p[at(0, k)].distance(c.p[at(0, k + 1)]) }
+    assert (cord / c.len[0] - 1.0).abs() < 0.07
+    c.release(0, math.Vec3.ZERO)
+    settle(mut c, 0.5)
+    let rod = c.p[at(0, TAIL)].distance(c.p[at(0, TIP)])
+    assert (rod - PLUG_TAIL).abs() < 0.08
+}

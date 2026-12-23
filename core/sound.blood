@@ -1,0 +1,193 @@
+/// Every sound in the game, synthesized once at start-up by Blood's audio packages.
+///
+/// The music is a four-bar loop in D minor split into six layers, one per cable: patching a cable
+/// brings its layer in. The effects are struck-metal and foley models tuned to the same key.
+namespace patchbay
+
+pub const BPM: f64 = 92.0
+pub const LAYERS: u32 = 6
+
+pub const SFX_HOVER: u32 = 0
+pub const SFX_GRAB: u32 = 1
+pub const SFX_LOCK: u32 = 2
+pub const SFX_SCRAPE: u32 = 3
+/// Six seats, one per cable, each ringing its own chord tone.
+pub const SFX_SEAT: u32 = 4
+pub const SFX_REJECT: u32 = 10
+pub const SFX_PULL: u32 = 11
+/// Three landings on the mat.
+pub const SFX_DROP: u32 = 12
+pub const SFX_WIN: u32 = 15
+pub const SFX_COUNT: u32 = 16
+
+/// D minor ninth, low to high: seat `i` rings degree `i`.
+priv const SEAT_HZ: [f64; 6] = [293.665, 349.228, 440.0, 523.251, 659.255, 880.0]
+
+priv fn at_ms(x: f64) -> u64 { audio.ms_to_ns(x) }
+
+/// Short mains-hum burst: what a live lead does when its tip first touches the contacts.
+priv fn hum(mut t: audio.sfx.Track, from_ms: f64, dur_ms: f64, gain: f64) {
+    let sr = t.sample_rate.to_f64()
+    let first = (from_ms * 0.001 * sr).to_u64()
+    let n = (dur_ms * 0.001 * sr).to_u64()
+    for i in 0..n {
+        let k = i.to_f64() / n.to_f64()
+        let x = i.to_f64() / sr
+        let env = std.f64.min(1.0, k * 14.0) * (1.0 - k) * (1.0 - k)
+        let w = std.f64.sin(x * 628.3) * 0.7 + std.f64.sin(x * 1256.6 + 0.4) * 0.5 + std.f64.sin(x * 1884.9) * 0.35 + std.f64.sin(x * 4398.0) * 0.12
+        let s = (w + t.white_noise() * 0.25) * env * gain
+        let at = (first + i) * 2
+        if at + 1 < t.samples.len() {
+            t.samples[at] = t.samples[at] + s.to_f32()
+            t.samples[at + 1] = t.samples[at + 1] + s.to_f32()
+        }
+    }
+}
+
+/// Renders effect `id` as interleaved stereo at `audio.SR`.
+pub fn effect(id: u32) -> Vec<f32> {
+    let ms: f64 = if id == SFX_WIN { 3600.0 } else if id >= SFX_SEAT && id < SFX_REJECT { 1500.0 } else { 520.0 }
+    let t = audio.sfx.Track.new(at_ms(ms), audio.SR)
+    match id {
+        0 => t.strike(0, .Metal, 2349.3, 60.0, 0.45, 0.0, 0.10)
+        1 => {
+            t.brush(0, 90.0, 2600.0, 0.0, 0.16)
+            t.strike(at_ms(6.0), .Metal, 1174.7, 170.0, 0.55, 0.0, 0.24)
+            t.strike(at_ms(34.0), .Metal, 1760.0, 120.0, 0.45, 0.0, 0.12)
+            t.tap(0, 210.0, 0.6, 60.0, 0.3, 0.0, 0.22)
+        }
+        2 => {
+            t.strike(0, .Glass, 1760.0, 90.0, 0.5, 0.0, 0.13)
+            t.glide_tone(0, 70.0, 660.0, 880.0, 0.0, 0.0, 0.05)
+        }
+        3 => {
+            t.friction(0, 105.0, 1500.0, 4200.0, 0.0, 0.0, 0.30)
+            hum(mut t, 18.0, 110.0, 0.085)
+            t.strike(at_ms(10.0), .Metal, 3100.0, 40.0, 0.8, 0.0, 0.10)
+        }
+        10 => {
+            t.strike(0, .Metal, 196.0, 160.0, 0.35, 0.0, 0.42)
+            t.strike(at_ms(12.0), .Wood, 142.0, 140.0, 0.4, 0.0, 0.50)
+            hum(mut t, 0.0, 190.0, 0.22)
+            t.glide_tone(at_ms(60.0), 220.0, 220.0, 146.8, 0.0, 0.0, 0.14)
+        }
+        11 => {
+            t.friction(0, 70.0, 3400.0, 1300.0, 0.0, 0.0, 0.20)
+            t.tap(at_ms(48.0), 240.0, 2.1, 90.0, 0.35, 0.0, 0.55)
+            t.strike(at_ms(50.0), .Metal, 987.8, 190.0, 0.6, 0.0, 0.26)
+        }
+        12 | 13 | 14 => {
+            let v = (id - 12).to_f64()
+            t.strike(0, .Wood, 180.0 + v * 26.0, 90.0, 0.35, 0.0, 0.55)
+            t.strike(at_ms(1.0), .Metal, 1318.5 + v * 170.0, 210.0, 0.5, 0.0, 0.26)
+            t.strike(at_ms(52.0 + v * 14.0), .Metal, 1568.0 + v * 120.0, 120.0, 0.4, 0.0, 0.11)
+            t.strike(at_ms(96.0 + v * 9.0), .Wood, 260.0, 50.0, 0.3, 0.0, 0.10)
+        }
+        15 => {
+            for i in 0u64..6 {
+                t.strike(at_ms(i.to_f64() * 82.0), .Bell, SEAT_HZ[i] * 2.0, 1500.0, 0.5, -0.5 + 0.2 * i.to_f32(), 0.20)
+            }
+            for i in 0u64..6 { t.chime(at_ms(560.0), SEAT_HZ[i], 2400.0, 0.3, -0.6 + 0.24 * i.to_f32(), 0.13) }
+            t.sub_lock(at_ms(560.0), 110.0, 73.4, 700.0, 0.5)
+            t.add_early_reflections(0.3)
+        }
+        _ => {
+            // Seating: latch click, the body of the box, then the note it wakes up.
+            let hz = SEAT_HZ[(id - SFX_SEAT).to_u64()]
+            t.strike(0, .Metal, 2637.0, 55.0, 0.95, 0.0, 0.42)
+            t.strike(at_ms(7.0), .Metal, 1567.0, 90.0, 0.7, 0.0, 0.30)
+            t.tap(at_ms(2.0), 128.0, 0.55, 150.0, 0.55, 0.0, 0.85)
+            t.strike(at_ms(3.0), .Wood, 208.0, 110.0, 0.55, 0.0, 0.52)
+            t.sub_lock(at_ms(2.0), 95.0, 52.0, 170.0, 0.55)
+            t.strike(at_ms(10.0), .Bell, hz, 1300.0, 0.45, 0.0, 0.17)
+            t.chime(at_ms(10.0), hz, 1100.0, 0.25, 0.0, 0.10)
+            t.add_early_reflections(0.16)
+        }
+    }
+    move t.samples
+}
+
+priv fn step(g: audio.Groove, bar: u32, sixteenth: u32) -> u64 { g.grid.bar_step_ns(bar, sixteenth) }
+
+/// Renders music layer `id` as a seamless four-bar stereo loop.
+pub fn layer(id: u32) -> Vec<f32> {
+    let g = audio.Groove.mpc(BPM, 56.0)
+    let key = audio.Key.d_minor()
+    let sc = audio.Score.new(g, key, g.grid.bars_ns(4))
+    sc.sidechain_pump_db(-1.5)
+    let kit = audio.Rack.braun_kit()
+    let glass = audio.Rack.glass_fm_pluck().room(0.7)
+    // Dm9, Bbmaj7, Fmaj7, C6.
+    let roots: [f32; 4] = [38.0, 34.0, 41.0, 36.0]
+    let target: f32 = -20.0
+    match id {
+        0 => {
+            sc.space(0.9, 8.0, 0.7, 0.8)
+            sc.drums(kit, .Kick, 1, 4, "x.....x.x.......", "9.....5.8.......")
+            sc.drums(kit, .Rim, 1, 4, "....x.......x..x", "....7.......8..3")
+            target = -19.0
+        }
+        1 => {
+            for b in 0u32..4 {
+                let n = roots[b.to_u64()]
+                let sub = audio.Rack.warm_analog_sub()
+                sc.bass_note_ns(sub, step(g, b + 1, 0), at_ms(560.0), n, 0.9, 12.0)
+                sc.bass_note_ns(sub, step(g, b + 1, 6), at_ms(260.0), n, 0.7, 12.0)
+                sc.bass_note_ns(sub, step(g, b + 1, 8), at_ms(420.0), n + 12.0, 0.6, 18.0)
+                sc.bass_note_ns(sub, step(g, b + 1, 14), at_ms(200.0), n + 7.0, 0.6, 18.0)
+            }
+            target = -19.5
+        }
+        2 => {
+            sc.space(0.8, 6.0, 0.6, 0.7)
+            sc.drums(kit, .ClosedHat, 1, 4, "x.xxx.x.x.xxx.x.", "7.4362537.436253")
+            sc.drums(kit, .OpenHat, 1, 4, "..........x.....", "..........4.....")
+            target = -26.0
+        }
+        3 => {
+            sc.space(2.4, 18.0, 0.6, 1.2)
+            let chords = [
+                audio.Chord.from_intervals(50u8, 7, 15, 26, 4), audio.Chord.from_intervals(46u8, 7, 16, 23, 4),
+                audio.Chord.from_intervals(53u8, 7, 11, 16, 4), audio.Chord.from_intervals(48u8, 7, 16, 21, 4),
+            ]
+            for b in 0u32..4 {
+                sc.glass_chord_ns(glass, step(g, b + 1, 0), chords[b.to_u64()], 0.55, 24.0, 3.2, 6.0, 14.0)
+                sc.pluck_chord_ns(glass, step(g, b + 1, 6), chords[b.to_u64()], 0.34, 9.0)
+                sc.pluck_chord_ns(glass, step(g, b + 1, 11), chords[b.to_u64()], 0.26, 9.0)
+            }
+            target = -21.5
+        }
+        4 => {
+            sc.space(1.8, 14.0, 0.5, 1.0)
+            let notes: [f32; 32] = [
+                62.0, 69.0, 72.0, 76.0, 77.0, 72.0, 69.0, 65.0, 58.0, 65.0, 69.0, 74.0, 77.0, 74.0, 69.0, 65.0,
+                65.0, 69.0, 72.0, 76.0, 81.0, 76.0, 72.0, 69.0, 60.0, 67.0, 72.0, 76.0, 79.0, 76.0, 74.0, 67.0,
+            ]
+            for i in 0u32..32 {
+                let accent: f32 = if i % 8 == 0 { 0.8 } else if i % 2 == 0 { 0.6 } else { 0.48 }
+                sc.string_pluck(audio.PluckSpec {
+                    at_ns: step(g, i / 8 + 1, i % 8 * 2), midi: notes[i.to_u64()], vel: accent
+                    pan: if i % 2 == 0 { -0.4 } else { 0.4 }, damping: 0.30, bright: 0.60, room: 0.34
+                })
+            }
+            target = -22.5
+        }
+        _ => {
+            sc.space(3.0, 22.0, 0.45, 1.3)
+            let line: [(u32, u32, f32); 11] = [
+                (1, 2, 81.0), (1, 8, 77.0), (1, 11, 76.0), (2, 2, 74.0), (2, 10, 81.0), (3, 0, 84.0), (3, 6, 81.0), (3, 12, 76.0), (4, 2, 79.0), (4, 8, 76.0), (4, 13, 74.0),
+            ]
+            for k in 0u64..11 {
+                let (bar, s, midi) = line[k]
+                sc.modal_hit(audio.ModalSpec {
+                    at_ns: step(g, bar, s), midi, vel: 0.6, pan: 0.25 * std.f32.sin(k.to_f32() * 2.1)
+                    material: .Bell, tight: 0.25, bright: 0.38, room: 0.7
+                })
+            }
+            target = -23.5
+        }
+    }
+    sc.master_target(target, -3.0)
+    let out = sc.bounce_loop(audio.KitBank.empty(), audio.LoopSpec.bars(g.grid, 4, 1))
+    move out.samples
+}

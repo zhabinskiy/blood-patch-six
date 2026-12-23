@@ -1,0 +1,13 @@
+/// `patchbay`: the whole game except the browser. Solid modelling, cable physics, print artwork,
+/// synthesized sound and the rules of play, all pure and tested natively.
+Package {
+    name: "patchbay"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "noise", source: .Blood }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "materials", source: .Blood }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "audio.sfx", source: .Blood, caps: [.Fs] }
+    ]
+}

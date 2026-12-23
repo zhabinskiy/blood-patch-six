@@ -1,0 +1,99 @@
+/// The cord surface: one ring grid drawn six times, swept along curves uploaded each frame.
+namespace patchbay.web
+
+pub const RINGS: u32 = 160
+pub const SIDES: u32 = 22
+/// Length of the moulded strain relief at each end, and how many rings it gets for its ribs.
+priv const BOOT: f32 = 1.75
+priv const BOOT_RINGS: u32 = 44
+
+/// `skip` rings and `sides` facets at a time: fine for the picture, coarse for depth-only passes.
+pub fn cord_mesh(skip: u32, sides: u32) -> (Vec<f32>, Vec<u32>) {
+    let verts: Vec<f32> = []
+    let idx: Vec<u32> = []
+    let rings = (RINGS - 1) / skip + 1
+    for k in 0..rings {
+        for s in 0..=sides {
+            verts.push((k * skip).to_f32())
+            verts.push(s.to_f32() / sides.to_f32())
+        }
+    }
+    let row = sides + 1
+    for k in 0..rings - 1 {
+        for s in 0..sides {
+            let a = k * row + s
+            for v in [a, a + row, a + 1, a + 1, a + row, a + row + 1] { idx.push(v) }
+        }
+    }
+    (verts, idx)
+}
+
+/// Profile radius and boot flag at `s` from the nearer end.
+priv fn profile(s: f32) -> (f32, f32) {
+    if s >= BOOT { return (patchbay.CABLE_R, 0.0) }
+    let k = s / BOOT
+    let body = std.f32.lerp(0.445, patchbay.CABLE_R + 0.035, std.f32.pow(k, 0.8))
+    let wave = std.f32.sin(k * motion.TAU * 7.0 - 1.2)
+    let rib = std.f32.smoothstep(-0.45, 0.45, wave) * std.f32.smoothstep(0.0, 0.06, k) * std.f32.smoothstep(1.0, 0.93, k)
+    (body - 0.055 + 0.055 * rib, 1.0)
+}
+
+priv fn spline(p: Vec<math.Vec3>, base: u64, t: f32) -> math.Vec3 {
+    let last = patchbay.TAIL
+    let k = std.num.min(t.to_u64(), last - 1)
+    let u = t - k.to_f32()
+    let b = p[base + k]
+    let c = p[base + k + 1]
+    let a = if k == 0 { b.scale(2.0).sub(c) } else { p[base + k - 1] }
+    let d = if k + 1 == last { p[base + patchbay.GRIP] } else { p[base + k + 2] }
+    let u2 = u * u
+    let u3 = u2 * u
+    a.scale(-0.5 * u3 + u2 - 0.5 * u).add(b.scale(1.5 * u3 - 2.5 * u2 + 1.0)).add(c.scale(-1.5 * u3 + 2.0 * u2 + 0.5 * u)).add(d.scale(0.5 * u3 - 0.5 * u2))
+}
+
+/// Fills `out` with three texel rows per cable: position + arc length, normal + radius,
+/// binormal + boot flag. Frames are parallel-transported, so the braid never twists or flickers.
+pub fn sweep(c: patchbay.Cables, mut out: Vec<f32>) {
+    out.clear()
+    let n = RINGS.to_u64()
+    let pts: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let far: Vec<f32> = Vec.filled(n, 0.0)
+    for i in 0u64..patchbay.CABLES {
+        let base = patchbay.at(i, 0)
+        let len = std.f32.max(c.len[i], BOOT * 2.5)
+        for k in 0..RINGS {
+            let tail = RINGS - 1 - k
+            let s = if k < BOOT_RINGS {
+                k.to_f32() / (BOOT_RINGS - 1).to_f32() * BOOT
+            } else if tail < BOOT_RINGS {
+                len - tail.to_f32() / (BOOT_RINGS - 1).to_f32() * BOOT
+            } else {
+                std.f32.lerp(BOOT + 0.01, len - BOOT - 0.01, (k - BOOT_RINGS).to_f32() / (RINGS - 1 - BOOT_RINGS * 2).to_f32())
+            }
+            far[k.to_u64()] = s
+            pts[k.to_u64()] = spline(c.p, base, std.f32.min(s / len, 1.0) * patchbay.TAIL.to_f32())
+        }
+        let ns: Vec<math.Vec3> = Vec.with_capacity(n)
+        let bs: Vec<math.Vec3> = Vec.with_capacity(n)
+        let normal = math.Vec3.X
+        for k in 0u64..n {
+            let a = if k == 0 { 0 } else { k - 1 }
+            let b = if k + 1 == n { k } else { k + 1 }
+            let t = pts[b].sub(pts[a]).try_normalize() ?? math.Vec3.Z
+            normal = normal.sub(t.scale(normal.dot(t))).try_normalize() ?? t.cross(math.Vec3.Y).normalize_or_zero()
+            ns.push(normal)
+            bs.push(t.cross(normal))
+        }
+        for k in 0u64..n {
+            for x in [pts[k].x, pts[k].y, pts[k].z, far[k]] { out.push(x) }
+        }
+        for k in 0u64..n {
+            let (r, _) = profile(std.f32.min(far[k], len - far[k]))
+            for x in [ns[k].x, ns[k].y, ns[k].z, r] { out.push(x) }
+        }
+        for k in 0u64..n {
+            let (_, boot) = profile(std.f32.min(far[k], len - far[k]))
+            for x in [bs[k].x, bs[k].y, bs[k].z, boot] { out.push(x) }
+        }
+    }
+}

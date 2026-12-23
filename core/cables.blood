@@ -1,0 +1,347 @@
+/// Cable physics: position-based dynamics in many small steps.
+///
+/// Each cable is a chain of `STRIDE` particles. `0` is pinned at the board, `TAIL` is where the
+/// cord enters the loose plug, and `GRIP` and `TIP` complete the plug as a rigid three-point rod
+/// with most of its weight in the barrel. A held or seated plug is pinned by its owner.
+namespace patchbay
+
+pub const TAIL: u64 = 33
+pub const GRIP: u64 = 34
+pub const TIP: u64 = 35
+pub const STRIDE: u64 = 36
+pub const SUBSTEP: f32 = 0.002083333
+
+priv const GRAVITY: f32 = 780.0
+priv const SWEEPS: u32 = 5
+priv const BEND: f32 = 0.17
+priv const FRICTION: f32 = 0.95
+
+pub struct Cables {
+    pub p: Vec<math.Vec3>
+    pub q: Vec<math.Vec3>
+    pub v: Vec<math.Vec3>
+    /// Inverse mass; zero pins a particle.
+    pub w: Vec<f32>
+    pub r: Vec<f32>
+    /// Current cord length of each cable, board to plug.
+    pub len: Vec<f32>
+    /// Hardest landing of each loose plug since last read, in units per second.
+    pub hit: Vec<f32>
+    /// Pairs of segments, from different cables, near enough to touch.
+    priv near: Vec<(u64, u64)>
+    priv tick: u32
+}
+
+pub fn at(cable: u64, node: u64) -> u64 { cable * STRIDE + node }
+
+/// Cables laid out in their resting curves, a little above the mat, ready to settle.
+pub fn Cables.new() -> Cables {
+    let n = CABLES * STRIDE
+    let c = Cables {
+        p: Vec.filled(n, math.Vec3.ZERO), q: Vec.filled(n, math.Vec3.ZERO), v: Vec.filled(n, math.Vec3.ZERO)
+        w: Vec.filled(n, 1.0), r: Vec.filled(n, CABLE_R), len: Vec.filled(CABLES, 0.0)
+        hit: Vec.filled(CABLES, 0.0), tick: 0, near: []
+    }
+    for i in 0u64..CABLES {
+        let (a, out) = cable_exit(i)
+        let s = rest_pose(i)
+        let d = s.dir.normalize_or_zero()
+        let lift = 0.5 + 0.55 * i.to_f32()
+        let tail = s.tip.sub(d.scale(PLUG_TAIL))
+        let curve: Vec<math.Vec3> = []
+        for k in 0u32..=200 {
+            let t = k.to_f32() / 200.0
+            let u = 1.0 - t
+            let b1 = 3.0 * u * u * t
+            let b2 = 3.0 * u * t * t
+            let x = a.x * u * u * u + s.c1.x * b1 + s.c2.x * b2 + tail.x * t * t * t
+            let z = a.z * u * u * u + s.c1.y * b1 + s.c2.y * b2 + tail.y * t * t * t
+            curve.push(math.Vec3.new(x, std.f32.max(lift, a.y - 14.0 * t), z))
+        }
+        let total: f32 = 0.0
+        for k in 0u64..200 { total += curve[k].distance(curve[k + 1]) }
+        c.len[i] = total * 0.955
+        // Even spacing along the curve.
+        let seg = total / TAIL.to_f32()
+        let k: u64 = 0
+        let walked: f32 = 0.0
+        for j in 0u64..TAIL {
+            let goal = seg * j.to_f32()
+            while k < 199 && walked + curve[k].distance(curve[k + 1]) < goal {
+                walked += curve[k].distance(curve[k + 1])
+                k += 1
+            }
+            let span = std.f32.max(1.0e-5, curve[k].distance(curve[k + 1]))
+            c.p[at(i, j)] = curve[k].lerp(curve[k + 1], (goal - walked) / span)
+        }
+        c.p[at(i, 0)] = a
+        c.p[at(i, 1)] = a.add(out.scale(seg))
+        c.w[at(i, 0)] = 0.0
+        c.w[at(i, 1)] = 0.0
+        c.pin(i, math.Vec3.new(s.tip.x, lift, s.tip.y), math.Vec3.new(-d.x, 0.0, -d.y))
+        c.r[at(i, TAIL)] = 0.47
+        c.r[at(i, GRIP)] = 0.59
+        c.r[at(i, TIP)] = 0.26
+        c.release(i, math.Vec3.ZERO)
+    }
+    for j in 0..n { c.q[j] = c.p[j] }
+    move c
+}
+
+/// Holds a plug rigidly with its tip at `tip` and its tail toward unit vector `up`.
+pub fn Cables.pin(mut c: Cables, i: u64, tip: math.Vec3, up: math.Vec3) {
+    c.p[at(i, TIP)] = tip
+    c.p[at(i, GRIP)] = tip.add(up.scale(PLUG_GRIP))
+    c.p[at(i, TAIL)] = tip.add(up.scale(PLUG_TAIL))
+    for k in TAIL..STRIDE { c.w[at(i, k)] = 0.0 }
+}
+
+/// Lets a plug go with velocity `vel`.
+pub fn Cables.release(mut c: Cables, i: u64, vel: math.Vec3) {
+    c.w[at(i, TAIL)] = 0.075
+    c.w[at(i, GRIP)] = 0.065
+    c.w[at(i, TIP)] = 0.18
+    for k in TAIL..STRIDE { c.v[at(i, k)] = vel }
+}
+
+/// Unit vector from tip to tail.
+pub fn Cables.axis(c: Cables, i: u64) -> math.Vec3 {
+    c.p[at(i, TAIL)].sub(c.p[at(i, TIP)]).normalize_or_zero()
+}
+
+/// Feeds cord in or out behind the board. In the hand or in a hole, a cable keeps an easy arc for
+/// the distance it spans; lying loose, it keeps the length it was dropped with.
+pub fn Cables.reel(mut c: Cables, dt: f32) {
+    for i in 0u64..CABLES {
+        let span = c.p[at(i, 0)].distance(c.p[at(i, TAIL)])
+        let goal = if c.w[at(i, TAIL)] <= 0.0 { span * 1.08 + 1.3 } else { std.f32.max(c.len[i], span * 1.03) }
+        let rate: f32 = if goal > c.len[i] { 14.0 } else { 3.0 }
+        c.len[i] += (goal - c.len[i]) * (1.0 - std.f32.exp(-rate * dt))
+    }
+}
+
+/// Moves two particles along their separation by `gain` of the error against `rest`.
+@inline
+priv fn Cables.tie(mut c: Cables, a: u64, b: u64, rest: f32, gain: f32, only_push: bool) {
+    let wa = c.w[a]
+    let wb = c.w[b]
+    let sum = wa + wb
+    if sum <= 0.0 { return }
+    let d = c.p[b].sub(c.p[a])
+    let l = d.length()
+    if l < 1.0e-6 || (only_push && l >= rest) { return }
+    let k = d.scale(gain * (l - rest) / (l * sum))
+    c.p[a] = c.p[a].add(k.scale(wa))
+    c.p[b] = c.p[b].sub(k.scale(wb))
+}
+
+/// Eases `b` toward the middle of `a` and `d`, and them the other way: linear bending resistance.
+@inline
+priv fn Cables.straighten(mut c: Cables, a: u64, b: u64, d: u64, gain: f32) {
+    let sum = c.w[a] * 0.25 + c.w[b] + c.w[d] * 0.25
+    if sum <= 0.0 { return }
+    let off = c.p[a].add(c.p[d]).scale(0.5).sub(c.p[b]).scale(gain / sum)
+    c.p[b] = c.p[b].add(off.scale(c.w[b]))
+    c.p[a] = c.p[a].sub(off.scale(c.w[a] * 0.5))
+    c.p[d] = c.p[d].sub(off.scale(c.w[d] * 0.5))
+}
+
+/// Advances every cable by one `SUBSTEP`.
+pub fn Cables.step(mut c: Cables) {
+    let h = SUBSTEP
+    let n = c.p.len()
+    c.tick += 1
+    for j in 0..n {
+        c.q[j] = c.p[j]
+        if c.w[j] > 0.0 {
+            let v = c.v[j].scale(1.0 - 1.1 * h)
+            c.p[j] = c.p[j].add(v.scale(h)).add(math.Vec3.new(0.0, -GRAVITY * h * h, 0.0))
+        }
+    }
+    for i in 0u64..CABLES {
+        let seg = c.len[i] / TAIL.to_f32()
+        for s in 0..SWEEPS {
+            for k in 1u64..TAIL {
+                // Cord resists bending; the moulded boots at each end resist much harder.
+                let end = std.num.min(k, TAIL - k)
+                let gain = if end <= 2 { 0.45 } else if end <= 5 { 0.26 } else { BEND }
+                c.straighten(at(i, k - 1), at(i, k), at(i, k + 1), gain)
+            }
+            // A longer lever keeps slack in broad curves instead of ripples.
+            for k in 3u64..TAIL - 2 { c.straighten(at(i, k - 3), at(i, k), at(i, k + 3), BEND * 0.5) }
+            c.tie(at(i, TAIL - 1), at(i, GRIP), seg + PLUG_TAIL - PLUG_GRIP, 0.9, true)
+            c.tie(at(i, TAIL - 2), at(i, GRIP), seg * 2.0 + PLUG_TAIL - PLUG_GRIP, 0.5, true)
+            if c.w[at(i, TAIL)] <= 0.0 {
+                // A gripped or seated plug holds its boot upright, so the cord leaves in an arc.
+                let end = c.p[at(i, TAIL)]
+                let up = c.axis(i)
+                for k in 1u64..=3 {
+                    let j = at(i, TAIL - k)
+                    let gain: f32 = if k == 1 { 0.55 } else if k == 2 { 0.30 } else { 0.10 }
+                    c.p[j] = c.p[j].lerp(end.add(up.scale(seg * k.to_f32() * 0.97)), gain)
+                }
+            }
+            for k in 0u64..TAIL {
+                let a = if s % 2 == 0 { k } else { TAIL - 1 - k }
+                c.tie(at(i, a), at(i, a + 1), seg, 1.0, false)
+            }
+            for t in 0u32..2 {
+                c.tie(at(i, TAIL), at(i, TIP), PLUG_TAIL, 1.0, false)
+                c.tie(at(i, TAIL), at(i, GRIP), PLUG_TAIL - PLUG_GRIP, 1.0, false)
+                c.tie(at(i, GRIP), at(i, TIP), PLUG_GRIP, 1.0, false)
+            }
+        }
+    }
+    // Neighbours are looked up now and then but pushed apart every step: an even force, not a tap.
+    if c.tick % 6 == 0 { c.neighbours() }
+    let pairs = c.near.len()
+    for k in 0..pairs {
+        let (a, b) = c.near[k]
+        c.separate(a, b)
+    }
+    for j in 0..n {
+        if c.w[j] > 0.0 { c.contact(j) }
+    }
+    for j in 0..n {
+        if c.w[j] > 0.0 {
+            let v = c.p[j].sub(c.q[j]).scale(1.0 / h)
+            let speed = v.length()
+            // Braid rubs on itself: slow motion dies quickly, fast motion carries.
+            let keep = 1.0 - 0.05 / (1.0 + speed * speed * 0.02)
+            c.v[j] = if speed > 220.0 { v.scale(220.0 / speed) } else { v.scale(keep) }
+        } else {
+            c.v[j] = math.Vec3.ZERO
+        }
+    }
+}
+
+/// Pushes one particle out of the mat, the board and the box, with friction along the surface.
+priv fn Cables.contact(mut c: Cables, j: u64) {
+    let p = c.p[j]
+    let r = c.r[j]
+    let n = math.Vec3.Y
+    let deep: f32 = r - p.y
+    // Board wedge, in its (z, y) cross-section.
+    if p.x.abs() < BOARD_HX + 0.72 + r {
+        let z = p.z - BOARD_Z
+        let run = BOARD_HZ * 2.0
+        let slope = (BOARD_BACK - BOARD_FRONT) / run
+        let top = BOARD_FRONT + (BOARD_HZ - z) * slope
+        let k = 1.0 / std.f32.sqrt(1.0 + slope * slope)
+        let up = (top + r - p.y) * k
+        let front = BOARD_HZ + 0.35 + r - z
+        let back = z + BOARD_HZ + 0.35 + r
+        let side = BOARD_HX + 0.72 + r - p.x.abs()
+        let least = std.f32.min(std.f32.min(up, front), std.f32.min(back, side))
+        if least > 0.0 && least > deep {
+            deep = least
+            n = if least == up { math.Vec3.new(0.0, k, slope * k) } else if least == front { math.Vec3.Z } else if least == back { math.Vec3.NEG_Z } else { math.Vec3.new(std.f32.signum(p.x), 0.0, 0.0) }
+        }
+    }
+    let bx = BOX_HX + r - p.x.abs()
+    let bz = BOX_HZ + r - (p.z - BOX_Z).abs()
+    let by = BOX_H + r - p.y
+    if bx > 0.0 && bz > 0.0 && by > 0.0 {
+        let least = std.f32.min(bx, std.f32.min(by, bz))
+        if least > deep {
+            deep = least
+            n = if least == by { math.Vec3.Y } else if least == bx { math.Vec3.new(std.f32.signum(p.x), 0.0, 0.0) } else { math.Vec3.new(0.0, 0.0, std.f32.signum(p.z - BOX_Z)) }
+        }
+    }
+    if deep > 0.0 {
+        let node = j % STRIDE
+        if node >= TAIL {
+            let speed = -c.v[j].dot(n)
+            let i = j / STRIDE
+            if speed > c.hit[i] { c.hit[i] = speed }
+        }
+        // A pinned neighbour can press a particle in deep; ease it out instead of firing it.
+        let fix = std.f32.min(deep, 0.03 + deep * 0.25)
+        p = p.add(n.scale(fix))
+        let slip = p.sub(c.q[j])
+        let along = slip.sub(n.scale(slip.dot(n)))
+        let l = along.length()
+        // Grip scales with weight: at least one step of gravity, more when landing.
+        // Slow contact grips harder than sliding does, so cord keeps the curve it was left in.
+        let hold: f32 = if l < 0.008 { 4.0 } else { 1.0 }
+        let grip = FRICTION * hold * std.f32.max(deep, GRAVITY * SUBSTEP * SUBSTEP)
+        p = if l <= grip { p.sub(along) } else { p.sub(along.scale(grip / l)) }
+    }
+    // Keep loose ends on the table.
+    let edge = MAT_HX - 0.8
+    p.x = std.f32.clamp(p.x, -edge, edge)
+    p.z = std.f32.clamp(p.z, -MAT_HZ - 1.0, MAT_HZ - 0.6)
+    c.p[j] = p
+}
+
+/// Finds segment pairs close enough to touch within the next few steps.
+priv fn Cables.neighbours(mut c: Cables) {
+    c.near.clear()
+    for a in 0u64..CABLES {
+        for b in a + 1..CABLES {
+            for i in 2u64..TIP {
+                let ia = at(a, i)
+                let pa = c.p[ia]
+                let j: u64 = 2
+                while j < TIP {
+                    let ib = at(b, j)
+                    let gap = pa.distance(c.p[ib])
+                    // Skip ahead: a chain cannot come closer faster than its own length.
+                    if gap > 4.5 {
+                        j += std.num.max(1, ((gap - 4.0) / 1.0).to_u64())
+                        if j < TIP || gap > 8.0 { continue }
+                        break
+                    }
+                    if gap < 2.4 || i + 1 >= TAIL || j + 1 >= TAIL { c.near.push((ia, ib)) }
+                    j += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn Cables.separate(mut c: Cables, ia: u64, ib: u64) {
+    let near = math.closest_seg_seg(c.p[ia], c.p[ia + 1], c.p[ib], c.p[ib + 1])
+    let d = near.point_b.sub(near.point_a)
+    let l = d.length()
+    let need = std.f32.min(c.r[ia], c.r[ia + 1]) + std.f32.min(c.r[ib], c.r[ib + 1])
+    if l >= need || l < 1.0e-5 { return }
+    let s = near.s
+    let t = near.t
+    let w = c.w[ia] * (1.0 - s) * (1.0 - s) + c.w[ia + 1] * s * s + c.w[ib] * (1.0 - t) * (1.0 - t) + c.w[ib + 1] * t * t
+    if w <= 1.0e-6 { return }
+    let k = d.scale(0.2 * (need - l) / (l * w))
+    c.p[ia] = c.p[ia].add(k.scale(-c.w[ia] * (1.0 - s)))
+    c.p[ia + 1] = c.p[ia + 1].add(k.scale(-c.w[ia + 1] * s))
+    c.p[ib] = c.p[ib].add(k.scale(c.w[ib] * (1.0 - t)))
+    c.p[ib + 1] = c.p[ib + 1].add(k.scale(c.w[ib + 1] * t))
+}
+
+/// Sends a travelling kick back up the cord from the plug.
+pub fn Cables.jolt(mut c: Cables, i: u64, kick: math.Vec3) {
+    for k in 0u64..10 {
+        let j = at(i, TAIL - 1 - k)
+        let fade = 1.0 - k.to_f32() / 10.0
+        c.v[j] = c.v[j].add(kick.scale(fade * fade))
+    }
+}
+
+/// Distance along `ray` to the cable's plug or cord, whichever is grabbed first, or `.None`.
+pub fn Cables.pick(c: Cables, i: u64, ray: math.Ray, reach: f32) -> Option<f32> {
+    let far = ray.at(140.0)
+    let best: Option<f32> = .None
+    for k in 1u64..TIP {
+        let near = math.closest_seg_seg(ray.origin, far, c.p[at(i, k)], c.p[at(i, k + 1)])
+        let fat = std.f32.max(c.r[at(i, k)], c.r[at(i, k + 1)])
+        let miss = near.point_a.distance(near.point_b) - fat * (if k >= TAIL { 1.15 } else { 1.0 })
+        if miss < reach {
+            let score = std.f32.max(miss, 0.0) * 6.0 + near.s
+            let better = match best {
+                .Some(b) => score < b
+                .None => true
+            }
+            if better { best = .Some(score) }
+        }
+    }
+    best
+}

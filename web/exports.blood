@@ -1,0 +1,121 @@
+/// What the page may call. One `World` lives behind the handle `pb_open` returns.
+namespace patchbay.web
+
+struct World {
+    game: patchbay.Game
+    view: View
+    ready: bool
+    playing: Vec<bool>
+    /// The visible state last drawn.
+    drawn: Vec<f32>
+    now: Vec<f32>
+    stale: bool
+}
+
+@export("pb_open")
+pub fn open(seed: u32, calm: u32) -> u64 needs { Gl } {
+    let w = World { game: patchbay.Game.new(seed, calm != 0), view: View.new(), ready: false, playing: Vec.filled(patchbay.CABLES, false), drawn: [], now: [], stale: true }
+    std.hot.box_new<World>(move w)
+}
+
+/// Bakes one piece of artwork; returns how many are left.
+@export("pb_bake")
+pub fn bake(h: u64, piece: u32) -> u32 needs { Gl } {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    w.view.bake(piece)
+    let left: u32 = 2 - std.num.min(piece, 2)
+    w.ready = left == 0
+    std.hot.box_put<World>(h, move w)
+    left
+}
+
+@export("pb_resize")
+pub fn resize(h: u64, width: u32, height: u32, screen_w: u32, screen_h: u32) needs { Gl } {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.view.resize(std.num.max(width, 2), std.num.max(height, 2), screen_w, screen_h)
+    w.stale = true
+    w.game.resize(width.to_f32() / std.num.max(height, 1).to_f32())
+    std.hot.box_put<World>(h, move w)
+}
+
+/// `kind`: 0 move, 1 press, 2 release, 3 cancel. `reach` widens the grab for fingers.
+@export("pb_pointer")
+pub fn pointer(h: u64, kind: u32, x: f32, y: f32, reach: f32) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    match kind {
+        0 => w.game.point(x, y)
+        1 => w.game.press(x, y, reach)
+        2 => w.game.lift()
+        _ => w.game.cancel()
+    }
+    std.hot.box_put<World>(h, move w)
+}
+
+@export("pb_deal")
+pub fn deal(h: u64) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.game.deal()
+    std.hot.box_put<World>(h, move w)
+}
+
+/// Advances the game and, if anything visible changed, draws it. Returns whether it drew.
+@export("pb_frame")
+pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    w.game.update(dt)
+    for c in w.game.cues { Page.sfx(c.sfx, c.gain, c.pan, c.rate) }
+    w.game.cues.clear()
+    for i in 0u64..patchbay.CABLES {
+        let on = w.game.leads[i].mode is .Seated
+        if on != w.playing[i] {
+            w.playing[i] = on
+            Page.layer(i.to_u32(), if on { 1.0 } else { 0.0 })
+        }
+    }
+    let focus: i32 = -1
+    if w.game.hover is .Some(i) { focus = i.to_i32() }
+    if w.game.held is .Some(i) { focus = i.to_i32() }
+    let cursor: u32 = if w.game.held is .Some(_) { 2 } else if w.game.hover is .Some(_) { 1 } else { 0 }
+    Page.status(w.game.seated().to_u32(), if w.game.won && !w.game.dealing { 1 } else { 0 }, w.game.clock, w.game.round, focus, cursor)
+    let drew: u32 = 0
+    if draw != 0 && w.ready {
+        w.game.visible(mut w.now)
+        let moved = w.stale || w.now.len() != w.drawn.len()
+        let turned = false
+        if !moved {
+            for i in 0u64..w.now.len() {
+                if (w.now[i] - w.drawn[i]).abs() > 0.003 {
+                    if i < patchbay.EYE { turned = true } else { moved = true }
+                }
+            }
+        }
+        // A picture that has stopped changing is refined for a moment, then left alone.
+        if moved || turned || w.view.still < SETTLE {
+            w.view.frame(w.game, moved, turned)
+            if moved || turned { w.drawn = w.now.clone() }
+            w.stale = false
+            drew = 1
+        }
+    }
+    std.hot.box_put<World>(h, move w)
+    drew
+}
+
+/// Clip-space spot of a plug's grip (`kind` 0) or of the hole that wants it (1), for play-tests.
+@export("pb_probe")
+pub fn probe(h: u64, kind: u32, i: u32, axis: u32) -> f32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0.0 }
+    let l = w.game.leads[i.to_u64()]
+    let slot = w.game.order.find_index({ c => c == i.to_u64() }) ?? 0
+    let p = if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
+    let s = w.game.project(p)
+    std.hot.box_put<World>(h, move w)
+    if axis == 0 { s.x } else { s.y }
+}
+
+/// Renders one sound in the audio worker: effects first, then music layers.
+@export("pb_sound")
+pub fn sound(slot: u32) needs { Page } {
+    let pcm = if slot < patchbay.SFX_COUNT { patchbay.effect(slot) } else { patchbay.layer(slot - patchbay.SFX_COUNT) }
+    Page.pcm(slot, pcm)
+}

@@ -1,0 +1,407 @@
+/// The objects on the desk, modelled at the scale of `layout.blood`.
+namespace patchbay
+
+priv fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn chrome() -> Paint { paint(0xdcdcde, 0.20, 1.0, TURNED) }
+priv fn satin() -> Paint { paint(0xbcbdc2, 0.34, 1.0, TURNED) }
+priv fn black_plastic() -> Paint { paint(0x17181a, 0.38, 0.0, PLAIN) }
+
+/// Runs `f` with the modelling frame moved by `t`.
+priv fn Mesh.placed(mut m: Mesh, t: math.Transform, f: (mut Mesh) -> ()) {
+    let save = m.at
+    m.at = save.mul(t)
+    f(mut m)
+    m.at = save
+}
+
+priv fn shift(x: f32, y: f32, z: f32) -> math.Transform { math.Transform.from_translation(v3(x, y, z)) }
+
+/// A quarter-inch plug with its tip at the origin and its tail up the y axis.
+/// Tip bulb and neck, insulator rings, sleeve, shoulder, cut-knurl grip, colour band, clamp nut.
+pub fn plug(hue: u32) -> Mesh {
+    let m = Mesh.new()
+    m.ink = chrome()
+    m.lathe([
+        v2(0.0, 0.0), v2(0.07, 0.01), v2(0.13, 0.05), v2(0.18, 0.12), v2(0.225, 0.24), v2(0.258, 0.36),
+        v2(0.262, 0.42), v2(0.245, 0.48), v2(0.20, 0.55), v2(0.172, 0.62), v2(0.178, 0.68), v2(0.235, 0.77), v2(0.262, 0.80), v2(0.262, 0.84),
+    ], 40)
+    m.ink = black_plastic()
+    m.lathe([v2(0.262, 0.84), v2(0.274, 0.845), v2(0.274, 0.935), v2(0.262, 0.94)], 40)
+    m.ink = chrome()
+    m.lathe([
+        v2(0.262, 0.94), v2(0.275, 0.955), v2(0.275, 2.50), v2(0.30, 2.53), v2(0.30, PLUG_SHOULDER - 0.10),
+        v2(0.40, PLUG_SHOULDER - 0.10), v2(0.40, PLUG_SHOULDER), v2(0.50, PLUG_SHOULDER), v2(0.545, PLUG_SHOULDER + 0.05), v2(0.545, 2.84), v2(0.50, 2.88),
+    ], 48)
+    m.ink = satin()
+    m.lathe([v2(0.50, 2.88), v2(0.50, 2.93), v2(0.555, 2.97), v2(0.575, 3.02), v2(0.575, 3.08)], 48)
+    m.knurl(0.592, 3.08, 4.38, 26, 5.0, 0.040)
+    m.lathe([v2(0.575, 4.38), v2(0.575, 4.44), v2(0.535, 4.48), v2(0.535, 4.53)], 48)
+    m.ink = paint(hue, 0.32, 0.0, PLAIN)
+    m.lathe([v2(0.535, 4.53), v2(0.572, 4.56), v2(0.580, 4.60), v2(0.580, 4.80), v2(0.572, 4.84), v2(0.535, 4.87)], 48)
+    m.ink = chrome()
+    m.lathe([
+        v2(0.535, 4.87), v2(0.535, 4.92), v2(0.565, 4.95), v2(0.565, 5.02), v2(0.53, 5.06), v2(0.53, 5.11),
+        v2(0.555, 5.14), v2(0.545, 5.24), v2(0.505, 5.38), v2(0.465, 5.46), v2(0.45, 5.52), v2(0.40, PLUG_TAIL), v2(0.20, PLUG_TAIL),
+    ], 48)
+    move m
+}
+
+/// Threaded bushing, bevelled hex nut and washer; `y = 0` is the panel. Leaves a true bore.
+priv fn Mesh.jack(mut m: Mesh, rise: f32, bore: f32) {
+    m.ink = satin()
+    m.lathe([v2(0.86, 0.0), v2(0.86, 0.05), v2(0.83, 0.075), v2(0.60, 0.075)], 40)
+    m.ink = paint(0xc9cacd, 0.26, 1.0, PLAIN)
+    m.prism(6, 0.78, 0.075, 0.27, 0.07, 0.48)
+    m.ink = chrome()
+    let thread: Vec<math.Vec2> = [v2(0.47, 0.24)]
+    let y: f32 = 0.27
+    while y < rise - 0.06 {
+        thread.push(v2(0.495, y + 0.012))
+        thread.push(v2(0.465, y + 0.032))
+        y += 0.04
+    }
+    thread.push(v2(0.47, rise - 0.04))
+    thread.push(v2(0.445, rise))
+    thread.push(v2(bore + 0.05, rise))
+    thread.push(v2(bore, rise - 0.045))
+    m.lathe(thread, 40)
+    m.ink = paint(0x55565a, 0.35, 1.0, PLAIN)
+    m.lathe([v2(bore, rise - 0.045), v2(bore, 0.02)], 40)
+    m.ink = paint(0x020202, 0.95, 0.0, HOLE)
+    m.lathe([v2(bore, 0.02), v2(0.0, 0.02)], 40)
+}
+
+/// Dome-head cross screw.
+priv fn Mesh.screw(mut m: Mesh, r: f32, spin: f32) {
+    m.ink = satin()
+    m.lathe([v2(r, 0.0), v2(r, r * 0.22), v2(r * 0.86, r * 0.40), v2(r * 0.55, r * 0.52), v2(0.0, r * 0.56)], 24)
+    m.ink = paint(0x0b0b0c, 0.9, 0.0, HOLE)
+    for k in 0u32..2 {
+        m.placed(math.Transform.from_rotation_y(spin + k.to_f32() * std.f32.PI * 0.5)) { mut m =>
+            m.placed(shift(0.0, r * 0.30, 0.0)) { mut m => m.block(r * 0.62, r * 0.29, r * 0.13, r * 0.05, 0.005) }
+        }
+    }
+}
+
+/// Fluted knob on a skirt with an aluminium cap and a pointer line.
+priv fn Mesh.knob(mut m: Mesh, turn: f32) {
+    m.placed(math.Transform.from_rotation_y(turn)) { mut m =>
+        m.ink = black_plastic()
+        m.lathe([v2(0.80, 0.0), v2(0.80, 0.10), v2(0.76, 0.16), v2(0.67, 0.20)], 48)
+        m.sheet(144, 10) { u, v =>
+            let (sn, cs) = std.f32.sin_cos(u * motion.TAU)
+            let r = 0.66 - 0.07 * v + 0.022 * std.f32.sin(u * motion.TAU * 24.0) * std.f32.smoothstep(0.0, 0.12, v) * std.f32.smoothstep(1.0, 0.86, v)
+            v3(r * cs, 0.19 + 0.80 * v, r * sn)
+        }
+        m.lathe([v2(0.59, 0.99), v2(0.565, 1.04), v2(0.50, 1.06)], 48)
+        m.ink = paint(0xd6d6d8, 0.27, 1.0, TURNED)
+        m.lathe([v2(0.50, 1.06), v2(0.49, 1.09), v2(0.46, 1.105), v2(0.0, 1.09)], 48)
+        m.ink = paint(0xf4f1e8, 0.45, 0.0, PLAIN)
+        m.placed(shift(0.0, 0.42, -0.655)) { mut m => m.block(0.035, 0.56, 0.05, 0.02, 0.01) }
+        m.placed(shift(0.0, 1.075, -0.36)) { mut m => m.block(0.035, 0.05, 0.17, 0.02, 0.01) }
+    }
+}
+
+/// Bat-handle toggle switch.
+priv fn Mesh.toggle(mut m: Mesh, lean: f32) {
+    m.ink = paint(0xc9cacd, 0.26, 1.0, PLAIN)
+    m.prism(6, 0.40, 0.0, 0.14, 0.04, 0.22)
+    m.ink = chrome()
+    m.lathe([v2(0.25, 0.10), v2(0.27, 0.16), v2(0.24, 0.20), v2(0.27, 0.24), v2(0.24, 0.28), v2(0.26, 0.34), v2(0.17, 0.40), v2(0.0, 0.41)], 28)
+    m.placed(shift(0.0, 0.30, 0.0).mul(math.Transform.from_rotation_x(lean))) { mut m =>
+        m.lathe([v2(0.085, 0.0), v2(0.10, 0.35), v2(0.15, 0.80), v2(0.155, 0.90), v2(0.12, 0.98), v2(0.06, 1.02), v2(0.0, 1.03)], 24)
+    }
+}
+
+priv fn Mesh.lamp(mut m: Mesh, r: f32, channel: f32) {
+    m.ink = satin()
+    m.lathe([v2(r * 1.6, 0.0), v2(r * 1.55, r * 0.4), v2(r * 1.1, r * 0.5), v2(r * 1.05, r * 0.2)], 24)
+    m.ink = paint(0xffffff, 0.18, 0.0, LED)
+    // The channel rides in the paint: LED albedo comes from a uniform.
+    m.ink.r = channel
+    m.lathe([v2(r, r * 0.2), v2(r, r * 0.75), v2(r * 0.86, r * 1.2), v2(r * 0.5, r * 1.52), v2(0.0, r * 1.62)], 24)
+}
+
+/// Right-angle plug seated in a board jack: coloured head, then a knurled barrel down the panel.
+priv fn Mesh.elbow(mut m: Mesh, hue: u32) {
+    m.jack(0.36, 0.30)
+    m.ink = chrome()
+    m.lathe([v2(0.60, 0.34), v2(0.60, 0.44), v2(0.56, 0.48)], 40)
+    m.ink = paint(hue, 0.30, 0.0, PLAIN)
+    m.lathe([
+        v2(0.56, 0.48), v2(0.63, 0.50), v2(0.66, 0.54), v2(0.66, 1.20), v2(0.65, 1.27), v2(0.61, 1.33), v2(0.55, 1.36), v2(0.47, 1.365),
+        v2(0.455, 1.345), v2(0.455, 1.31), v2(0.44, 1.30), v2(0.0, 1.30),
+    ], 48)
+    m.placed(shift(0.0, 0.98, 0.0).mul(math.Transform.from_rotation_x(std.f32.PI * 0.5))) { mut m =>
+        m.lathe([v2(0.52, 0.30), v2(0.52, 1.02), v2(0.49, 1.05)], 48)
+        m.ink = satin()
+        m.lathe([v2(0.49, 1.05), v2(0.49, 1.10), v2(0.54, 1.13), v2(0.555, 1.18)], 48)
+        m.knurl(0.572, 1.18, 2.42, 26, 4.8, 0.040)
+        m.lathe([v2(0.555, 2.42), v2(0.54, 2.48), v2(0.50, 2.52), v2(0.50, 2.57)], 48)
+        m.ink = chrome()
+        m.lathe([
+            v2(0.50, 2.57), v2(0.54, 2.60), v2(0.54, 2.70), v2(0.50, 2.74), v2(0.50, 2.79), v2(0.535, 2.82), v2(0.525, 2.96),
+            v2(0.48, 3.20), v2(0.45, 3.40), v2(0.39, 3.50), v2(0.20, 3.50),
+        ], 48)
+    }
+}
+
+/// The board the cables grow out of.
+pub fn board() -> Mesh {
+    let m = Mesh.new()
+    let f = panel_frame()
+    let zf = BOARD_Z + BOARD_HZ
+    let zb = BOARD_Z - BOARD_HZ
+    // Steel tray between the cheeks.
+    m.ink = paint(0xa9aaae, 0.42, 1.0, BRUSHED)
+    m.extrude([
+        v2(zb + 0.05, 0.22), v2(zf - 0.02, 0.22), v2(zf - 0.02, BOARD_FRONT - 0.08), v2(zb + 0.05, BOARD_BACK - 0.08),
+    ], -BOARD_HX, BOARD_HX, 0.16, 0.02)
+    m.ink = paint(0xffffff, 0.40, 0.0, WALNUT)
+    for s in 0u32..2 {
+        let x = if s == 0 { -BOARD_HX - 0.72 } else { BOARD_HX }
+        m.extrude([
+            v2(zb - 0.35, 0.16), v2(zf + 0.35, 0.16), v2(zf + 0.35, BOARD_FRONT + 0.22), v2(zb - 0.35, BOARD_BACK + 0.38),
+        ], x, x + 0.72, 0.28, 0.07)
+    }
+    m.ink = paint(0x0c0c0d, 0.8, 0.0, PLAIN)
+    for k in 0u32..4 {
+        let sx: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let sz: f32 = if k < 2 { -1.0 } else { 1.0 }
+        m.placed(shift(sx * 6.6, 0.0, BOARD_Z + sz * 4.4)) { mut m => m.lathe([v2(0.42, 0.0), v2(0.48, 0.24)], 24) }
+    }
+    m.placed(f) { mut m =>
+        // Faceplate: the print is drawn by the panel shader from uv.
+        m.ink = paint(0xffffff, 0.40, 0.0, PANEL)
+        m.placed(shift(0.0, -0.10, 0.0)) { mut m => m.block(BOARD_HX - 0.03, 0.10, BOARD_HZ + 0.05, 0.16, 0.035) }
+        for i in 0u64..CABLES {
+            m.placed(shift(column(i, BOARD_PITCH), 0.0, BOARD_JACK_V)) { mut m => m.elbow(HUES[i]) }
+        }
+        let turns: [f32; 5] = [0.7, -0.5, 1.6, -1.9, 0.2]
+        for i in 0u64..5 {
+            m.placed(shift(column(i, BOARD_PITCH), 0.0, -3.95)) { mut m => m.knob(turns[i]) }
+            if i < 4 {
+                m.placed(shift(column(i, BOARD_PITCH), 0.0, -1.95)) { mut m => m.toggle(0.42) }
+            }
+        }
+        // Slide switch under the fifth knob.
+        m.placed(shift(column(4, BOARD_PITCH), 0.0, -1.95)) { mut m =>
+            m.ink = paint(0x9a9ba0, 0.35, 1.0, BRUSHED)
+            m.block(0.62, 0.05, 0.30, 0.05, 0.02)
+            m.ink = black_plastic()
+            m.placed(shift(0.0, 0.04, 0.0)) { mut m => m.block(0.46, 0.05, 0.17, 0.04, 0.02) }
+            m.placed(shift(0.2, 0.06, 0.0)) { mut m => m.block(0.17, 0.36, 0.15, 0.04, 0.04) }
+        }
+        // Power rocker.
+        m.placed(shift(column(5, BOARD_PITCH), 0.0, -3.9)) { mut m =>
+            m.ink = black_plastic()
+            m.block(0.52, 0.14, 0.86, 0.10, 0.05)
+            m.placed(shift(0.0, 0.10, 0.0).mul(math.Transform.from_rotation_x(-0.17))) { mut m =>
+                m.ink = paint(0x26272a, 0.30, 0.0, PLAIN)
+                m.block(0.37, 0.22, 0.68, 0.06, 0.05)
+                m.ink = paint(0xf4f1e8, 0.5, 0.0, PLAIN)
+                m.placed(shift(0.0, 0.205, -0.38)) { mut m => m.block(0.03, 0.02, 0.13, 0.01, 0.004) }
+            }
+        }
+        m.placed(shift(column(5, BOARD_PITCH) - 0.42, 0.0, -1.95)) { mut m => m.lamp(0.13, 6.0) }
+        m.placed(shift(column(5, BOARD_PITCH) + 0.36, 0.0, -1.95)) { mut m =>
+            m.ink = satin()
+            m.lathe([v2(0.36, 0.0), v2(0.36, 0.12), v2(0.32, 0.17), v2(0.27, 0.17), v2(0.27, 0.05)], 32)
+            m.ink = paint(0xb8331f, 0.34, 0.0, PLAIN)
+            m.lathe([v2(0.25, 0.05), v2(0.25, 0.27), v2(0.22, 0.32), v2(0.0, 0.34)], 32)
+        }
+        for k in 0u32..4 {
+            let sx: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+            let sz: f32 = if k < 2 { -1.0 } else { 1.0 }
+            m.placed(shift(sx * 7.05, 0.0, sz * 5.0)) { mut m => m.screw(0.19, k.to_f32() * 0.9) }
+        }
+    }
+    move m
+}
+
+/// The black box with six holes, about its own resting centre so it can flinch when plugged.
+pub fn box_body() -> Mesh {
+    let m = Mesh.new()
+    m.ink = paint(0x222326, 0.55, 0.0, POWDER)
+    m.slab(BOX_HX, BOX_HZ, 0.62, [
+        v2(0.10, 0.14), v2(0.02, 0.20), v2(0.0, 0.30), v2(0.0, BOX_H - 0.30), v2(0.02, BOX_H - 0.19), v2(0.09, BOX_H - 0.09), v2(0.19, BOX_H - 0.02), v2(0.30, BOX_H),
+    ])
+    // The lid's printed face sits a hair above the casting.
+    m.ink.id = POWDER_TOP
+    m.placed(shift(0.0, BOX_H - 0.015, 0.0)) { mut m => m.slab(BOX_HX - 0.30, BOX_HZ - 0.30, 0.36, [v2(0.0, 0.0), v2(0.0, 0.017)]) }
+    for i in 0u64..CABLES {
+        let x = column(i, BOX_PITCH)
+        m.placed(shift(x, BOX_H, BOX_JACK_Z)) { mut m =>
+            // Anodised colour ring; its hue is the slot's, so it follows a reshuffle.
+            m.ink = paint(0xffffff, 0.30, 0.0, SLOT_TINT)
+            m.ink.r = i.to_f32()
+            m.lathe([v2(0.96, 0.0), v2(0.96, 0.07), v2(0.92, 0.11), v2(0.80, 0.11), v2(0.80, 0.0)], 48)
+            m.jack(JACK_RISE, 0.315)
+        }
+        m.placed(shift(x, BOX_H, -0.55)) { mut m => m.lamp(0.12, i.to_f32()) }
+    }
+    for k in 0u32..4 {
+        let sx: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+        let sz: f32 = if k < 2 { -1.0 } else { 1.0 }
+        m.placed(shift(sx * (BOX_HX - 0.72), BOX_H, sz * (BOX_HZ - 0.72))) { mut m => m.screw(0.20, 0.3 + k.to_f32() * 0.7) }
+        m.ink = paint(0x0c0c0d, 0.8, 0.0, PLAIN)
+        m.placed(shift(sx * (BOX_HX - 1.0), 0.0, sz * (BOX_HZ - 1.0))) { mut m => m.lathe([v2(0.42, 0.0), v2(0.48, 0.16)], 24) }
+    }
+    // Two small sockets on the front edge.
+    for s in 0u32..2 {
+        let x: f32 = if s == 0 { -5.0 } else { 5.0 }
+        let k: f32 = if s == 0 { 0.52 } else { 0.66 }
+        m.placed(shift(x, 1.15, BOX_HZ - 0.01).mul(math.Transform.from_rotation_x(std.f32.PI * 0.5)).mul(math.Transform.from_scale(math.Vec3.splat(k)))) { mut m =>
+            m.jack(0.40, 0.30)
+        }
+    }
+    move m
+}
+
+priv fn Mesh.mug(mut m: Mesh) {
+    m.ink = paint(0xd9d4c9, 0.30, 0.0, CERAMIC)
+    let handle: Vec<math.Vec3> = []
+    for i in 0u32..=36 {
+        // Far enough round that both ends finish inside the wall.
+        let a = -1.53 + i.to_f32() / 36.0 * 3.06
+        handle.push(v3(-2.35 - 1.55 * std.f32.cos(a), 2.75 + 1.55 * std.f32.sin(a), 0.0))
+    }
+    m.tube(handle, 0.26, 1.45, 24)
+    m.lathe([
+        v2(2.05, 0.0), v2(2.12, 0.05), v2(2.30, 0.20), v2(2.46, 0.45), v2(2.54, 0.8), v2(2.56, 1.2), v2(2.56, 4.9), v2(2.545, 5.03), v2(2.48, 5.10), v2(2.41, 5.10), v2(2.35, 5.03), v2(2.33, 4.9), v2(2.33, 3.9),
+    ], 72)
+    m.ink = paint(0x1d0d06, 0.10, 0.0, COFFEE)
+    m.lathe([v2(2.33, 4.16), v2(0.0, 4.16)], 48)
+}
+
+priv fn Mesh.pencil(mut m: Mesh) {
+    // Along +y: lead at the origin.
+    m.ink = paint(0x2b2b2e, 0.35, 0.0, PLAIN)
+    m.lathe([v2(0.0, 0.0), v2(0.05, 0.16)], 16)
+    m.ink = paint(0xd9b07c, 0.7, 0.0, PLAIN)
+    m.lathe([v2(0.05, 0.16), v2(0.20, 0.78)], 24)
+    m.ink = paint(0xe39a2d, 0.28, 0.0, PLAIN)
+    m.prism(6, 0.22, 0.74, 7.6, 0.02, 0.12)
+    m.ink = paint(0xc9b27a, 0.3, 1.0, TURNED)
+    m.lathe([v2(0.215, 7.5), v2(0.235, 7.55), v2(0.21, 7.62), v2(0.235, 7.69), v2(0.21, 7.76), v2(0.235, 7.83), v2(0.225, 8.0)], 28)
+    m.ink = paint(0xd98079, 0.75, 0.0, PLAIN)
+    m.lathe([v2(0.21, 8.0), v2(0.21, 8.36), v2(0.17, 8.45), v2(0.0, 8.48)], 28)
+}
+
+priv fn Mesh.notebook(mut m: Mesh) {
+    m.ink = paint(0x24352f, 0.62, 0.0, PLAIN)
+    m.slab(6.35, 4.45, 0.35, [v2(0.04, 0.0), v2(0.0, 0.04), v2(0.0, 0.14), v2(0.04, 0.18)])
+    // Two page blocks that swell away from the gutter; uv runs across the whole spread.
+    for s in 0u32..2 {
+        let side: f32 = if s == 0 { -1.0 } else { 1.0 }
+        m.ink = paint(0xf1ead8, 0.85, 0.0, PAPER)
+        let base = m.count()
+        for j in 0u32..=1 {
+            for i in 0u32..=28 {
+                let t = i.to_f32() / 28.0
+                let x = side * t * 6.0
+                let z = -4.15 + j.to_f32() * 8.3
+                let y = page_height(t)
+                let slope = (page_height(t + 0.01) - page_height(t - 0.01)) / 0.12
+                m.vert(v3(x, y, z), v3(-side * slope, 1.0, 0.0), x, z)
+            }
+        }
+        for i in 0u32..28 {
+            let a = base + i
+            if side > 0.0 { m.quad(a, a + 29, a + 30, a + 1) } else { m.quad(a, a + 1, a + 30, a + 29) }
+        }
+        m.ink = paint(0xe3dac4, 0.9, 0.0, PLAIN)
+        for e in 0u32..2 {
+            let sz: f32 = if e == 0 { -1.0 } else { 1.0 }
+            let lip = m.count()
+            for i in 0u32..=28 {
+                let t = i.to_f32() / 28.0
+                m.vert(v3(side * t * 6.0, 0.17, sz * 4.15), v3(0.0, 0.0, sz), 0.0, 0.0)
+                m.vert(v3(side * t * 6.0, page_height(t), sz * 4.15), v3(0.0, 0.0, sz), 0.0, 1.0)
+            }
+            for i in 0u32..28 {
+                let a = lip + i * 2
+                if side * sz > 0.0 { m.quad(a, a + 2, a + 3, a + 1) } else { m.quad(a, a + 1, a + 3, a + 2) }
+            }
+        }
+        let edge = m.count()
+        for k in 0u32..4 {
+            let y = if k == 0 || k == 3 { 0.17 } else { page_height(1.0) }
+            let z: f32 = if k < 2 { 4.15 } else { -4.15 }
+            m.vert(v3(side * 6.0, y, z), v3(side, 0.0, 0.0), 0.0, 0.0)
+        }
+        if side > 0.0 { m.quad(edge, edge + 3, edge + 2, edge + 1) } else { m.quad(edge, edge + 1, edge + 2, edge + 3) }
+    }
+    // Ribbon marker spilling off the bottom edge.
+    m.ink = paint(0xa04a2c, 0.8, 0.0, PLAIN)
+    m.tube([v3(0.1, 0.30, 3.6), v3(0.12, 0.34, 4.1), v3(0.2, 0.2, 4.5), v3(0.3, 0.06, 4.9), v3(0.35, 0.05, 5.5)], 0.03, 5.0, 10)
+}
+
+priv fn page_height(t: f32) -> f32 {
+    let g = std.f32.clamp(t, 0.0, 1.0)
+    0.22 + 0.48 * std.f32.pow(std.f32.sin(std.f32.min(g * 2.6, std.f32.PI * 0.5)), 0.8) * (1.0 - 0.45 * g)
+}
+
+priv fn Mesh.pen(mut m: Mesh) {
+    m.ink = chrome()
+    m.lathe([v2(0.0, 0.0), v2(0.05, 0.03), v2(0.07, 0.25), v2(0.13, 0.55), v2(0.19, 0.95), v2(0.24, 1.1)], 28)
+    m.ink = paint(0x1b1c1e, 0.45, 0.0, PLAIN)
+    m.lathe([
+        v2(0.24, 1.1), v2(0.265, 1.2), v2(0.25, 1.3), v2(0.27, 1.4), v2(0.255, 1.5), v2(0.275, 1.6), v2(0.26, 1.7), v2(0.28, 1.8), v2(0.28, 2.9),
+    ], 28)
+    m.ink = paint(0xb98a58, 0.5, 0.0, PLAIN)
+    m.lathe([v2(0.28, 2.9), v2(0.285, 3.0), v2(0.27, 7.2)], 28)
+    m.ink = paint(0x1b1c1e, 0.35, 0.0, PLAIN)
+    m.lathe([v2(0.27, 7.2), v2(0.27, 7.5), v2(0.20, 7.65), v2(0.14, 7.7), v2(0.14, 8.0), v2(0.10, 8.08), v2(0.0, 8.1)], 28)
+    m.placed(shift(0.0, 5.2, 0.33)) { mut m => m.block(0.07, 2.35, 0.03, 0.02, 0.02) }
+}
+
+priv fn Mesh.screwdriver(mut m: Mesh) {
+    // Along +y: blade tip at the origin.
+    m.ink = chrome()
+    m.sheet(40, 12) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * motion.TAU)
+        let k = std.f32.smoothstep(0.0, 1.0, v)
+        v3(cs * std.f32.lerp(0.23, 0.17, k), v * 1.0, sn * std.f32.lerp(0.035, 0.17, k))
+    }
+    m.lathe([v2(0.17, 1.0), v2(0.17, 5.4)], 28)
+    m.lathe([v2(0.42, 5.36), v2(0.46, 5.42), v2(0.46, 5.75), v2(0.42, 5.8)], 32)
+    m.ink = paint(0xe07b0a, 0.12, 0.0, AMBER)
+    m.lathe([v2(0.0, 5.3), v2(0.40, 5.32), v2(0.43, 5.4)], 32)
+    m.sheet(120, 40) { u, v =>
+        let a = u * motion.TAU
+        let (sn, cs) = std.f32.sin_cos(a)
+        let belly = 0.60 + 0.16 * std.f32.smoothstep(0.08, 0.35, v) - 0.05 * std.f32.smoothstep(0.55, 0.9, v)
+        let flute = 0.085 * std.f32.pow(std.f32.sin(a * 3.0).abs(), 0.6) * std.f32.smoothstep(0.12, 0.28, v) * std.f32.smoothstep(0.92, 0.8, v)
+        let close = std.f32.sqrt(std.f32.max(0.0, 1.0 - std.f32.pow(std.f32.max(0.0, (v - 0.86) / 0.14), 2.0)))
+        let open = std.f32.smoothstep(-0.05, 0.05, v)
+        let r = (belly - 0.085 + flute) * std.f32.max(close, 0.001) * open
+        v3(r * cs, 5.75 + v * 4.6, r * sn)
+    }
+}
+
+/// Everything that never moves apart from the board: table, cutting mat and desk clutter.
+pub fn desk() -> Mesh {
+    let m = Mesh.new()
+    m.ink = paint(0xffffff, 0.45, 0.0, TABLE)
+    m.placed(shift(0.0, -3.24, 0.0)) { mut m => m.block(90.0, 3.0, 78.0, 0.3, 0.14) }
+    m.ink = paint(0xffffff, 0.60, 0.0, MAT)
+    m.placed(shift(0.0, -0.24, 0.0)) { mut m =>
+        m.slab(MAT_HX, MAT_HZ, 1.1, [v2(0.02, 0.0), v2(0.0, 0.03), v2(0.0, 0.18), v2(0.02, 0.225), v2(0.07, 0.24)])
+    }
+    m.placed(shift(-15.6, -0.24, -19.2).mul(math.Transform.from_rotation_y(0.18))) { mut m => m.mug() }
+    m.placed(shift(6.4, -0.24, -20.4).mul(math.Transform.from_rotation_y(-0.17))) { mut m =>
+        m.notebook()
+        m.placed(shift(4.3, 0.80, 2.6).mul(math.Transform.from_axis_angle(v3(-0.78, 0.0, -0.62).normalize_or_zero(), 1.545))) { mut m => m.pencil() }
+    }
+    m.placed(shift(14.6, 0.05, -16.4).mul(math.Transform.from_axis_angle(v3(-0.90, 0.0, -0.42).normalize_or_zero(), 1.565))) { mut m => m.pen() }
+    m.placed(shift(21.3, 0.05, 1.4).mul(math.Transform.from_axis_angle(v3(0.965, 0.0, 0.26).normalize_or_zero(), 1.512))) { mut m => m.screwdriver() }
+    // Foot of a desk lamp at the edge of the light.
+    m.placed(shift(22.6, -0.24, -19.6)) { mut m =>
+        m.ink = paint(0x1d1e20, 0.42, 0.0, PLAIN)
+        m.lathe([v2(4.3, 0.0), v2(4.4, 0.08), v2(4.4, 0.7), v2(4.32, 0.86), v2(4.15, 0.95), v2(0.9, 1.15), v2(0.8, 1.3), v2(0.55, 1.4), v2(0.55, 9.0)], 80)
+    }
+    move m
+}

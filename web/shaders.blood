@@ -1,0 +1,844 @@
+/// GLSL ES 3.00 sources. Browsers accept nothing else, so shading is the one part not in Blood.
+namespace patchbay.web
+
+pub const SCENE_VS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNrm;
+layout(location=2) in vec2 aUV;
+layout(location=3) in vec3 aCol;
+layout(location=4) in vec3 aMat;
+uniform mat4 uVP, uModel;
+out vec3 vP, vN, vL, vCol, vMat;
+out vec2 vUV;
+void main() {
+  vec4 w = uModel * vec4(aPos, 1.0);
+  vP = w.xyz; vN = mat3(uModel) * aNrm; vL = aPos;
+  vUV = aUV; vCol = aCol; vMat = aMat;
+  gl_Position = uVP * w;
+}
+"
+
+pub const CORD_VS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(location=0) in vec2 aRing;
+uniform mat4 uVP;
+uniform sampler2D uCurve;
+out vec3 vP, vN, vT;
+out vec2 vBraid;
+out float vBoot;
+flat out int vCable;
+void main() {
+  int k = int(aRing.x), row = gl_InstanceID * 3;
+  vec4 a = texelFetch(uCurve, ivec2(k, row), 0);
+  vec4 n = texelFetch(uCurve, ivec2(k, row + 1), 0);
+  vec4 b = texelFetch(uCurve, ivec2(k, row + 2), 0);
+  vec4 a1 = texelFetch(uCurve, ivec2(min(k + 1, 159), row), 0);
+  vec4 n1 = texelFetch(uCurve, ivec2(min(k + 1, 159), row + 1), 0);
+  float t = aRing.y * 6.2831853;
+  vec3 rad = n.xyz * cos(t) + b.xyz * sin(t);
+  vec3 tan = normalize(cross(n.xyz, b.xyz));
+  float slope = clamp((n1.w - n.w) / max(a1.w - a.w, 0.02), -1.5, 1.5);
+  vP = a.xyz + rad * n.w;
+  vN = normalize(rad - tan * slope);
+  vT = tan;
+  vBraid = vec2(a.w, aRing.y);
+  vBoot = b.w;
+  vCable = gl_InstanceID;
+  gl_Position = uVP * vec4(vP, 1.0);
+}
+"
+
+pub const DEPTH_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+void main() {}
+"
+
+pub const FULL_VS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+out vec2 vQ;
+void main() {
+  vQ = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(vQ * 2.0 - 1.0, 0.0, 1.0);
+}
+"
+
+pub const SCENE_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+uniform vec3 uEye, uSun;
+uniform sampler2D uAO, uHalf;
+uniform float uTime;
+uniform vec2 uPx;
+layout(location=0) out vec4 oColor;
+
+// Rounding can push a cosine past 1 or a square's base below 0, and pow() of that is NaN on some
+// GPUs; one such pixel becomes a black screen once bloom spreads it. Hence these.
+float sat(float x) { return clamp(x, 0.0, 1.0); }
+float sq(float x) { return x * x; }
+bool bad(float x) { return (floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u; }
+// Stored compressed, so averaging samples of a bright highlight still gives a smooth edge.
+vec4 pack(vec3 c) {
+  if (bad(c.r) || bad(c.g) || bad(c.b)) c = vec3(0.02);
+  c = clamp(c, 0.0, 40.0);
+  return vec4(c / (1.0 + max(c.r, max(c.g, c.b))), 1.0);
+}
+
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y);
+}
+
+// One soft-edged panel of the studio, seen from the origin; blur widens it and spreads its light.
+float panel(vec3 d, vec3 c, vec3 u, vec3 v, vec2 h, float b) {
+  float k = dot(d, c);
+  if (k <= 0.02) return 0.0;
+  vec3 p = d / k;
+  vec2 q = abs(vec2(dot(p, u), dot(p, v))) - h;
+  vec2 m = smoothstep(vec2(b), vec2(-b), q);
+  return m.x * m.y * (h.x * h.y) / ((h.x + b * 0.6) * (h.y + b * 0.6));
+}
+
+// A small photo studio: warm key softbox, cool window strips, dark ceiling between them, desk below.
+vec3 studio(vec3 d, float r) {
+  float b = 0.03 + r * r * 1.5 + r * 0.12;
+  float up = smoothstep(-0.25 - r * 0.6, 0.35 + r * 0.6, d.y);
+  vec3 desk = mix(vec3(0.30, 0.33, 0.40), vec3(0.42, 0.33, 0.25), smoothstep(-0.9, -0.1, d.y));
+  // Lit desk on the window side, shaded desk on the other: gives upright metal its shape.
+  vec2 side = d.xz / max(length(d.xz), 1e-3);
+  desk *= 0.80 + 2.1 * pow(max(0.0, dot(side, vec2(-0.86, -0.51))), 3.0) + 0.55 * pow(max(0.0, dot(side, vec2(0.95, -0.31))), 8.0);
+  vec3 c = mix(desk, mix(vec3(0.17, 0.18, 0.205), vec3(0.085, 0.09, 0.105), smoothstep(0.1, 0.95, d.y)), up);
+  c += vec3(1.0, 0.93, 0.82) * 6.4 * panel(d, vec3(-0.596816, 0.693077, -0.404295), vec3(0.759962, 0.649968, 0.000000), vec3(-0.269542, 0.319457, 0.908457), vec2(0.34, 0.55), b);
+  const vec3 wu = vec3(0.652523, -0.757769, 0.000000), wv = vec3(-0.214198, -0.184449, -0.959217);
+  c += vec3(0.72, 0.86, 1.0) * 2.7 * (panel(d, vec3(0.670742, 0.577583, -0.465298), wu, wv, vec2(0.42, 0.11), b) + panel(d, vec3(0.754757, 0.649930, -0.089062), wu, wv, vec2(0.42, 0.11), b));
+  c += vec3(1.0, 0.97, 0.92) * 2.2 * panel(d, vec3(0.050199, 0.863417, 0.501987), vec3(1.0, 0.0, 0.0), vec3(0.000000, -0.502620, 0.864507), vec2(0.95, 0.09), b);
+  return c;
+}
+
+vec3 skylight(vec3 n) {
+  vec3 c = mix(vec3(0.12, 0.092, 0.07), vec3(0.30, 0.32, 0.36), n.y * 0.5 + 0.5);
+  c += vec3(0.24, 0.21, 0.18) * max(0.0, dot(n, vec3(-0.596816, 0.693077, -0.404295)));
+  c += vec3(0.10, 0.13, 0.17) * max(0.0, dot(n, vec3(0.726865, 0.625911, -0.282670)));
+  return c;
+}
+
+float far(float d) { return 4160.0 / (268.0 - (2.0 * d - 1.0) * 252.0); }
+// Half-resolution occlusion and sunlight, taken only from neighbours at this pixel's depth, so
+// neither bleeds across an edge.
+vec2 shade() {
+  ivec2 top = textureSize(uAO, 0) - 1;
+  vec2 q = gl_FragCoord.xy * uPx * vec2(top + 1) - 0.5, f = fract(q);
+  ivec2 b = ivec2(floor(q));
+  float z = far(gl_FragCoord.z), w = 0.0;
+  vec2 sum = vec2(0.0);
+  for (int i = 0; i < 4; i++) {
+    ivec2 o = ivec2(i & 1, i >> 1), at = clamp(b + o, ivec2(0), top);
+    vec2 m = mix(1.0 - f, f, vec2(o));
+    float k = (m.x * m.y + 0.01) * (exp(-abs(far(texelFetch(uHalf, at, 0).r) - z) * 3.0) + 1e-3);
+    sum += texelFetch(uAO, at, 0).rg * k; w += k;
+  }
+  return sum / w;
+}
+
+struct Surf { vec3 albedo; float rough; float metal; vec3 n; vec3 glow; float ao; float coat; float fuzz; };
+
+vec3 lit(Surf s, vec3 p, vec3 gn) {
+  vec3 v = normalize(uEye - p), n = s.n;
+  float nv = clamp(dot(n, v), 0.04, 1.0);
+  // Widen highlights where the normal changes faster than the pixels do.
+  vec3 dn = fwidth(gn);
+  float rough = sqrt(clamp(s.rough * s.rough + min(dot(dn, dn) * 0.5, 0.18), 0.002, 1.0));
+  vec2 dim = shade();
+  float ao = dim.x * s.ao;
+  float sh = dim.y * smoothstep(-0.02, 0.12, dot(gn, uSun));
+  vec3 f0 = mix(vec3(0.045), s.albedo, s.metal);
+  vec3 diff = s.albedo * (1.0 - s.metal);
+  vec3 sun = vec3(1.0, 0.90, 0.76) * 2.7;
+  float nl = max(dot(n, uSun), 0.0);
+  vec3 h = normalize(uSun + v);
+  float nh = sat(dot(n, h)), vh = sat(dot(v, h));
+  float a = max(rough * rough, 0.012), a2 = a * a;
+  float d = a2 / (3.14159 * sq(nh * nh * (a2 - 1.0) + 1.0));
+  float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+  float g = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+  vec3 fr = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+  vec3 c = (diff * (1.0 - fr) / 3.14159 * 2.6 + min(d * g, 24.0) * fr) * sun * nl * sh;
+  // Bounce tints crevices with their own colour instead of plain grey.
+  vec3 aoc = mix(vec3(ao), vec3(1.0), diff * (1.0 - ao) * 0.7) ;
+  c += diff * skylight(n) * aoc;
+  vec3 r = reflect(-v, n);
+  vec3 fe = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
+  float so = clamp(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
+  vec2 ab = vec2(-1.04, 1.04) * (min((1.0 - rough) * (1.0 - rough), exp2(-9.28 * nv)) * (1.0 - rough) + 0.0425 - 0.0275 * rough) + vec2(-0.572, 0.022) * rough + vec2(1.04, -0.04);
+  c += studio(r, rough) * (fe * ab.x + max(ab.y, 0.0)) * so * mix(1.0, 0.45 + 0.55 * sh, 0.6);
+  if (s.coat > 0.0) c += studio(reflect(-v, gn), 0.10) * (0.04 + 0.6 * pow(1.0 - sat(dot(gn, v)), 5.0)) * s.coat * so;
+  c += s.albedo * pow(1.0 - nv, 3.0) * s.fuzz * (skylight(n) * ao + 0.6 * sh);
+  return c + s.glow;
+}
+
+float ink(float d, float w) { float f = max(fwidth(d), 1e-4); return clamp((w - abs(d)) / f + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / f + 0.25); }
+float fill(float d) { return clamp(0.5 - d / max(fwidth(d), 1e-4), 0.0, 1.0); }
+float rbox(vec2 p, vec2 h, float r) { vec2 q = abs(p) - h + r; return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r; }
+
+in vec3 vP, vN, vL, vCol, vMat;
+in vec2 vUV;
+uniform sampler2D uDecal, uWood, uWoodN, uNut, uNutN;
+uniform vec3 uSlot[6];
+uniform vec3 uHue[6];
+uniform float uWord[6], uGlow[6], uPulse[6], uAlarm[6], uLamp[7];
+// `uFine`: rendered size over screen size. Later frames fill in what one frame is too coarse for.
+uniform float uWarm, uMove, uFine;
+
+// `w` is the size of a screen pixel in atlas texels, measured outside any branch.
+float decal(vec2 px, float w) {
+  float s = textureLod(uDecal, px / 2048.0, clamp(log2(max(w, 1e-3)) - 0.6, 0.0, 3.0)).r;
+  return clamp((s - 0.5) * 16.0 / clamp(w, 0.35, 8.0) + 0.5, 0.0, 1.0);
+}
+float word(vec2 q, float scale, int w, float uvpx) {
+  vec2 px = q * scale;
+  if (abs(px.x) > 250.0 || abs(px.y) > 88.0) return 0.0;
+  return decal(vec2(float(w % 4) * 512.0 + 256.0, float(w / 4) * 184.0 + 92.0) + px, uvpx * scale);
+}
+vec3 grain(vec3 n, vec2 q, float amt) {
+  float f = 1.0 - smoothstep(0.25, 0.7, max(length(dFdx(q)), length(dFdy(q))));
+  vec2 g = vec2(noise(q + vec2(0.5, 0.0)) - noise(q - vec2(0.5, 0.0)), noise(q + vec2(0.0, 0.5)) - noise(q - vec2(0.0, 0.5)));
+  vec3 t = normalize(cross(n, vec3(0.0, 0.0, 1.0)) + vec3(1e-4, 0.0, 0.0)), b = cross(n, t);
+  return normalize(n + (t * g.x + b * g.y) * amt * f);
+}
+float luma(vec3 c) { return dot(c, vec3(0.3, 0.6, 0.1)); }
+
+void main() {
+  vec3 gn = normalize(vN);
+  if (!gl_FrontFacing) gn = -gn;
+  Surf s = Surf(vCol, vMat.x, vMat.y, gn, vec3(0.0), 1.0, 0.0, 0.0);
+  int id = int(vMat.z + 0.5);
+  float uvpx = max(length(dFdx(vUV)), length(dFdy(vUV))) * uFine;
+  if (id == 1) {
+    vec2 q = vP.zx;
+    float board = floor(q.x / 9.5 + 0.35);
+    float seam = (fract(q.x / 9.5 + 0.35) - 0.5) * 9.5;
+    vec2 t = vec2(q.x / 46.0 + board * 0.37, q.y / 96.0 + board * 0.283);
+    if (gn.y < 0.5) t = vec2(vP.y / 46.0, q.y / 96.0);
+    vec4 c = texture(uWood, t);
+    vec3 k = texture(uWoodN, t).xyz;
+    vec3 mean = textureLod(uWood, t, 8.0).rgb;
+    c.rgb = mean + (c.rgb - mean) * 0.42;
+    s.albedo = c.rgb * c.rgb * vec3(0.95, 0.74, 0.58) * (0.84 + 0.32 * hash(vec2(board, 3.0)));
+    // Pores: fine dark dashes along the grain.
+    s.albedo *= 1.0 - 0.22 * smoothstep(0.62, 0.9, noise(q * vec2(9.0, 0.55))) * (1.0 - smoothstep(0.05, 0.16, fwidth(q.x)));
+    s.albedo *= 0.85 + 0.3 * noise(q * vec2(0.6, 0.06) + 7.0);
+    float gap = smoothstep(0.10, 0.03, 4.75 - abs(seam));
+    if (gn.y > 0.5) { s.albedo *= 1.0 - 0.72 * gap; s.n = normalize(vec3((k.y - 0.5) * 1.0, 1.0, (k.x - 0.5) * 1.6 + sign(seam) * gap * 0.35)); }
+    s.rough = mix(0.36, 0.60, c.a) + 0.08 * noise(q * 0.35);
+    s.ao = k.z; s.coat = 0.22;
+  } else if (id == 2) {
+    vec2 q = vP.xz;
+    vec3 base = vec3(0.014, 0.066, 0.170);
+    float mott = noise(q * 0.22) * 0.6 + noise(q * 1.1) * 0.25 + noise(q * 9.0) * 0.15;
+    base *= 0.84 + 0.32 * mott;
+    vec2 in0 = vec2(20.5, 13.6) - abs(q);
+    float inside = step(0.0, min(in0.x, in0.y));
+    vec2 f1 = abs(fract(q + 0.5) - 0.5), f5 = abs(fract(q / 5.0 + 0.5) - 0.5) * 5.0;
+    vec2 w = max(fwidth(q), vec2(1e-4));
+    vec2 fine = clamp((0.022 - f1) / w + 0.5, 0.0, 1.0) * min(vec2(1.0), 0.044 / w + 0.35);
+    vec2 bold = clamp((0.036 - f5) / w + 0.5, 0.0, 1.0);
+    float line = max(max(fine.x, fine.y) * 0.24, max(bold.x, bold.y) * 0.46);
+    vec2 tick = abs(fract(q * 2.0 + 0.5) - 0.5) * 0.5;
+    if (abs(q.y) < 0.20) line = max(line, clamp((0.02 - tick.x) / w.x + 0.5, 0.0, 1.0) * 0.5);
+    if (abs(q.x) < 0.20) line = max(line, clamp((0.02 - tick.y) / w.y + 0.5, 0.0, 1.0) * 0.5);
+    line *= inside;
+    line = max(line, ink(rbox(q, vec2(20.5, 13.6), 0.02), 0.045) * 0.72);
+    line *= 0.80 + 0.35 * noise(q * 3.0);
+    s.albedo = mix(base, vec3(0.62, 0.76, 0.88), line * 0.85);
+    if (gn.y < 0.9) s.albedo = base * 0.8;
+    s.rough = 0.50 + 0.12 * mott;
+    s.n = grain(gn, q * 26.0, 0.10);
+  } else if (id == 3) {
+    vec2 t = vec2(vUV.y / 34.0 + step(0.0, vP.x) * 0.4, vUV.x / 60.0);
+    vec4 c = texture(uNut, t);
+    vec3 k = texture(uNutN, t).xyz;
+    vec3 mean = textureLod(uNut, t, 7.0).rgb;
+    c.rgb = mean + (c.rgb - mean) * 0.5;
+    s.albedo = c.rgb * c.rgb * vec3(1.5, 1.05, 0.80);
+    s.rough = mix(0.30, 0.52, c.a); s.ao = k.z; s.coat = 0.55;
+    s.n = normalize(gn + vec3(0.0, (k.x - 0.5) * 0.5, (k.y - 0.5) * 0.4));
+  } else if (id == 4) {
+    vec2 p = vUV;
+    // Brushed plate with recessed dark fields.
+    float dark = fill(rbox(p - vec2(0.0, -2.98), vec2(6.95, 2.12), 0.16));
+    int ch = int(clamp(floor(p.x / 2.3 + 3.0), 0.0, 5.0));
+    vec2 q = p - vec2((float(ch) - 2.5) * 2.3, 1.93);
+    float col = rbox(q, vec2(1.05, 2.72), 0.16);
+    dark = max(dark, fill(col));
+    float edge = min(abs(rbox(p - vec2(0.0, -2.98), vec2(6.95, 2.12), 0.16)), abs(col));
+    float br = noise(vec2(p.x * 1.4, p.y * 70.0)) - 0.5;
+    vec3 steel = vec3(0.66, 0.665, 0.68) * (1.0 + br * 0.12);
+    float lines = 0.0;
+    for (int i = 1; i < 6; i++) lines = max(lines, ink(p.x - (float(i) - 3.0) * 2.3, 0.016) * step(-4.75, p.y) * step(p.y, -1.15));
+    lines *= 0.45;
+    float pr = max(decal((p + vec2(7.6, 5.6)) * 80.0 + vec2(0.0, 384.0), uvpx * 80.0) * 0.92, lines) * dark;
+    vec2 lp = p - vec2((float(ch) - 2.5) * 2.3, -0.28);
+    float tag = fill(rbox(lp, vec2(0.96, 0.33), 0.10));
+    vec3 paintc = vec3(0.028, 0.030, 0.034) * (0.9 + 0.2 * noise(p * 40.0));
+    s.albedo = mix(steel, paintc, dark);
+    s.metal = mix(0.95, 0.0, dark);
+    s.rough = mix(0.36 + br * 0.10, 0.46, dark);
+    s.albedo = mix(s.albedo, vec3(0.80, 0.79, 0.75), pr);
+    if (tag > 0.0) {
+      s.albedo = mix(s.albedo, uHue[ch] * 0.62, tag); s.metal *= 1.0 - tag; s.rough = mix(s.rough, 0.38, tag);
+      float w = word(lp, 279.0, ch, uvpx) * tag;
+      s.albedo = mix(s.albedo, ch == 2 ? vec3(0.03) : vec3(0.92), w);
+    }
+    s.ao = 1.0 - 0.30 * exp(-edge * 22.0) * dark;
+    s.n = dark > 0.5 ? grain(gn, p * 34.0, 0.07) : normalize(gn + vec3(0.0, 0.0, br * 0.10));
+  } else if (id == 5 || id == 17) {
+    s.albedo = vec3(0.0165, 0.0170, 0.0185);
+    vec2 q = id == 17 ? vUV : vec2(vL.x + vL.z, vL.y);
+    s.n = grain(gn, q * 30.0, 0.20);
+    s.rough = 0.50 + 0.08 * noise(q * 5.0);
+    if (id == 17) {
+      vec2 p = vUV;
+      float pr = decal((p + vec2(7.0, 4.0)) * 80.0 + vec2(0.0, 1360.0), uvpx * 80.0);
+      s.albedo = mix(s.albedo, vec3(0.62, 0.61, 0.58), pr * 0.85);
+      for (int i = 0; i < 6; i++) {
+        vec2 c = p - vec2((float(i) - 2.5) * 2.12, 1.0), lp = c - vec2(0.0, 1.58);
+        float tag = fill(rbox(lp, vec2(0.92, 0.31), 0.10));
+        if (tag > 0.0) {
+          s.albedo = mix(s.albedo, uSlot[i] * 0.62, tag); s.rough = mix(s.rough, 0.38, tag); s.n = normalize(mix(s.n, gn, tag));
+          float w = word(lp, 297.0, int(uWord[i] + 0.5), uvpx) * tag;
+          s.albedo = mix(s.albedo, luma(uSlot[i]) > 0.42 ? vec3(0.03) : vec3(0.92), w);
+          s.glow += uSlot[i] * tag * uGlow[i] * 0.55;
+        }
+        float d = length(c);
+        vec3 hue = uSlot[i] + 0.04;
+        float halo = exp(-max(d - 0.95, 0.0) * 2.6) * 0.55 + exp(-sq((d - 1.17) / 0.055)) * 2.6;
+        s.glow += hue * halo * uGlow[i];
+        float t = uPulse[i];
+        if (t < 1.4) {
+          float r = 1.0 + 7.5 * (1.0 - exp(-t * 2.6)), wd = 0.10 + t * 0.55;
+          s.glow += hue * exp(-sq((d - r) / wd)) * 3.2 * exp(-t * 4.2);
+          s.glow += hue * exp(-d * 0.9) * 1.5 * exp(-t * 7.0);
+        }
+        s.glow += vec3(1.0, 0.05, 0.03) * uAlarm[i] * (exp(-max(d - 0.95, 0.0) * 2.2) * 0.7 + exp(-sq((d - 1.17) / 0.07)) * 2.5);
+        s.glow += hue * exp(-length(vec2(c.x, p.y + 0.55)) * 3.4) * uLamp[i] * 0.45;
+      }
+    }
+  } else if (id == 7) {
+    vec2 q = vUV;
+    vec2 f = abs(fract(q * 2.6 + 0.5) - 0.5) / 2.6;
+    vec2 w = max(fwidth(q), vec2(1e-4));
+    vec2 g = clamp((0.008 - f) / w + 0.5, 0.0, 1.0) * min(vec2(1.0), 0.016 / w + 0.1);
+    s.albedo = vec3(0.80, 0.755, 0.655) * (0.94 + 0.08 * noise(q * 8.0));
+    s.albedo = mix(s.albedo, vec3(0.45, 0.55, 0.62), max(g.x, g.y) * 0.42);
+    vec2 px = (q + vec2(6.1, 4.15)) * 64.0;
+    if (px.x > 0.0 && px.x < 776.0 && px.y > 0.0 && px.y < 540.0) s.albedo = mix(s.albedo, vec3(0.07, 0.08, 0.11), decal(px + vec2(1232.0, 1216.0), uvpx * 64.0) * 0.82);
+    s.albedo *= 1.0 - 0.45 * exp(-abs(q.x) * 3.2);
+  } else if (id == 8) {
+    int ch = int(vCol.r + 0.5);
+    vec3 hue = ch < 6 ? uSlot[ch] : vec3(0.18, 0.80, 0.10);
+    s.albedo = hue * 0.28 + 0.02;
+    s.glow = (hue + 0.02) * uLamp[ch] * 5.5 * (0.45 + 0.55 * max(dot(gn, normalize(uEye - vP)), 0.0));
+    s.coat = 1.0;
+  } else if (id == 9) {
+    vec2 q = vec2(atan(vN.z, vN.x) * 2.4, vL.y) * 5.0;
+    vec2 c = floor(q); float r = hash(c);
+    float dotc = smoothstep(0.30, 0.16, length(fract(q) - 0.5 - 0.35 * vec2(hash(c + 7.0) - 0.5, hash(c + 13.0) - 0.5)) / (0.35 + r)) * step(0.72, r);
+    s.albedo = mix(vec3(0.60, 0.565, 0.505), vec3(0.17, 0.10, 0.06), dotc * 0.65);
+    s.albedo = mix(s.albedo, vec3(0.32, 0.20, 0.12), smoothstep(4.80, 5.00, vP.y) * 0.65);
+    s.coat = 0.5; s.rough = 0.36;
+  } else if (id == 10) {
+    vec3 v = normalize(uEye - vP);
+    float thin = pow(1.0 - sat(dot(gn, v)), 1.4);
+    s.albedo = vec3(0.74, 0.20, 0.008);
+    vec3 thru = refract(-v, gn, 0.68);
+    s.glow = vec3(1.0, 0.33, 0.015) * (0.10 + 0.42 * studio(thru * vec3(1.0, -1.0, 1.0), 0.45).r * (1.0 - thin * 0.6));
+    s.coat = 1.0;
+  } else if (id == 11) {
+    int k = int(vCol.r + 0.5);
+    s.albedo = uSlot[k];
+    s.metal = 0.35; s.rough = 0.30;
+    s.glow = (uSlot[k] + 0.03) * uGlow[k] * 1.5 + (uSlot[k] + 0.02) * 0.10 * uLamp[k] + vec3(1.0, 0.03, 0.02) * uAlarm[k] * 2.0;
+  } else if (id == 12) {
+    s.albedo = vec3(0.004); s.ao = 0.15; s.rough = 0.95;
+  } else if (id == 13) {
+    float y = vUV.y * 58.0;
+    float f = 1.0 - smoothstep(0.3, 0.9, fwidth(y));
+    float r = noise(vec2(y, 1.0)) - 0.5;
+    s.rough += r * 0.16 * f;
+    s.albedo *= 1.0 + r * 0.10 * f;
+  } else if (id == 14) {
+    float d = length(vL.xz);
+    s.coat = 1.0;
+    s.albedo = mix(vCol, vec3(0.16, 0.075, 0.03), smoothstep(0.35, 0.0, abs(length(vP.xz - vec2(-15.6, -19.2)) - 2.25)) * 0.8);
+  } else if (id == 16) {
+    float br = noise(vec2(vP.x * 1.2, vL.y * 60.0 + vL.z * 60.0)) - 0.5;
+    s.rough += br * 0.14; s.albedo *= 1.0 + br * 0.14;
+  }
+  if (uWarm > 0.0) {
+    float rim = pow(1.0 - sat(dot(gn, normalize(uEye - vP))), 2.2);
+    s.glow += (vec3(1.0, 0.95, 0.88)) * (rim * 0.34 + 0.012) * uWarm;
+  }
+  oColor = vec4(pack(lit(s, vP, gn)).rgb, uMove);
+}
+"
+
+pub const CORD_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+uniform vec3 uEye, uSun;
+uniform sampler2D uAO, uHalf;
+uniform float uTime;
+uniform vec2 uPx;
+layout(location=0) out vec4 oColor;
+
+// Rounding can push a cosine past 1 or a square's base below 0, and pow() of that is NaN on some
+// GPUs; one such pixel becomes a black screen once bloom spreads it. Hence these.
+float sat(float x) { return clamp(x, 0.0, 1.0); }
+float sq(float x) { return x * x; }
+bool bad(float x) { return (floatBitsToUint(x) & 0x7f800000u) == 0x7f800000u; }
+// Stored compressed, so averaging samples of a bright highlight still gives a smooth edge.
+vec4 pack(vec3 c) {
+  if (bad(c.r) || bad(c.g) || bad(c.b)) c = vec3(0.02);
+  c = clamp(c, 0.0, 40.0);
+  return vec4(c / (1.0 + max(c.r, max(c.g, c.b))), 1.0);
+}
+
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y);
+}
+
+// One soft-edged panel of the studio, seen from the origin; blur widens it and spreads its light.
+float panel(vec3 d, vec3 c, vec3 u, vec3 v, vec2 h, float b) {
+  float k = dot(d, c);
+  if (k <= 0.02) return 0.0;
+  vec3 p = d / k;
+  vec2 q = abs(vec2(dot(p, u), dot(p, v))) - h;
+  vec2 m = smoothstep(vec2(b), vec2(-b), q);
+  return m.x * m.y * (h.x * h.y) / ((h.x + b * 0.6) * (h.y + b * 0.6));
+}
+
+// A small photo studio: warm key softbox, cool window strips, dark ceiling between them, desk below.
+vec3 studio(vec3 d, float r) {
+  float b = 0.03 + r * r * 1.5 + r * 0.12;
+  float up = smoothstep(-0.25 - r * 0.6, 0.35 + r * 0.6, d.y);
+  vec3 desk = mix(vec3(0.30, 0.33, 0.40), vec3(0.42, 0.33, 0.25), smoothstep(-0.9, -0.1, d.y));
+  vec3 c = mix(desk, mix(vec3(0.17, 0.18, 0.205), vec3(0.085, 0.09, 0.105), smoothstep(0.1, 0.95, d.y)), up);
+  c += vec3(1.0, 0.93, 0.82) * 6.4 * panel(d, vec3(-0.596816, 0.693077, -0.404295), vec3(0.759962, 0.649968, 0.000000), vec3(-0.269542, 0.319457, 0.908457), vec2(0.34, 0.55), b);
+  const vec3 wu = vec3(0.652523, -0.757769, 0.000000), wv = vec3(-0.214198, -0.184449, -0.959217);
+  c += vec3(0.72, 0.86, 1.0) * 2.7 * (panel(d, vec3(0.670742, 0.577583, -0.465298), wu, wv, vec2(0.42, 0.11), b) + panel(d, vec3(0.754757, 0.649930, -0.089062), wu, wv, vec2(0.42, 0.11), b));
+  c += vec3(1.0, 0.97, 0.92) * 2.2 * panel(d, vec3(0.050199, 0.863417, 0.501987), vec3(1.0, 0.0, 0.0), vec3(0.000000, -0.502620, 0.864507), vec2(0.95, 0.09), b);
+  return c;
+}
+
+vec3 skylight(vec3 n) {
+  vec3 c = mix(vec3(0.12, 0.092, 0.07), vec3(0.30, 0.32, 0.36), n.y * 0.5 + 0.5);
+  c += vec3(0.24, 0.21, 0.18) * max(0.0, dot(n, vec3(-0.596816, 0.693077, -0.404295)));
+  c += vec3(0.10, 0.13, 0.17) * max(0.0, dot(n, vec3(0.726865, 0.625911, -0.282670)));
+  return c;
+}
+
+float far(float d) { return 4160.0 / (268.0 - (2.0 * d - 1.0) * 252.0); }
+// Half-resolution occlusion and sunlight, taken only from neighbours at this pixel's depth, so
+// neither bleeds across an edge.
+vec2 shade() {
+  ivec2 top = textureSize(uAO, 0) - 1;
+  vec2 q = gl_FragCoord.xy * uPx * vec2(top + 1) - 0.5, f = fract(q);
+  ivec2 b = ivec2(floor(q));
+  float z = far(gl_FragCoord.z), w = 0.0;
+  vec2 sum = vec2(0.0);
+  for (int i = 0; i < 4; i++) {
+    ivec2 o = ivec2(i & 1, i >> 1), at = clamp(b + o, ivec2(0), top);
+    vec2 m = mix(1.0 - f, f, vec2(o));
+    float k = (m.x * m.y + 0.01) * (exp(-abs(far(texelFetch(uHalf, at, 0).r) - z) * 3.0) + 1e-3);
+    sum += texelFetch(uAO, at, 0).rg * k; w += k;
+  }
+  return sum / w;
+}
+
+struct Surf { vec3 albedo; float rough; float metal; vec3 n; vec3 glow; float ao; float coat; float fuzz; };
+
+vec3 lit(Surf s, vec3 p, vec3 gn) {
+  vec3 v = normalize(uEye - p), n = s.n;
+  float nv = clamp(dot(n, v), 0.04, 1.0);
+  // Widen highlights where the normal changes faster than the pixels do.
+  vec3 dn = fwidth(gn);
+  float rough = sqrt(clamp(s.rough * s.rough + min(dot(dn, dn) * 0.5, 0.18), 0.002, 1.0));
+  vec2 dim = shade();
+  float ao = dim.x * s.ao;
+  float sh = dim.y * smoothstep(-0.02, 0.12, dot(gn, uSun));
+  vec3 f0 = mix(vec3(0.045), s.albedo, s.metal);
+  vec3 diff = s.albedo * (1.0 - s.metal);
+  vec3 sun = vec3(1.0, 0.90, 0.76) * 2.7;
+  float nl = max(dot(n, uSun), 0.0);
+  vec3 h = normalize(uSun + v);
+  float nh = sat(dot(n, h)), vh = sat(dot(v, h));
+  float a = max(rough * rough, 0.012), a2 = a * a;
+  float d = a2 / (3.14159 * sq(nh * nh * (a2 - 1.0) + 1.0));
+  float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+  float g = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+  vec3 fr = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
+  vec3 c = (diff * (1.0 - fr) / 3.14159 * 2.6 + min(d * g, 24.0) * fr) * sun * nl * sh;
+  // Bounce tints crevices with their own colour instead of plain grey.
+  vec3 aoc = mix(vec3(ao), vec3(1.0), diff * (1.0 - ao) * 0.7) ;
+  c += diff * skylight(n) * aoc;
+  vec3 r = reflect(-v, n);
+  vec3 fe = f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
+  float so = clamp(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0);
+  vec2 ab = vec2(-1.04, 1.04) * (min((1.0 - rough) * (1.0 - rough), exp2(-9.28 * nv)) * (1.0 - rough) + 0.0425 - 0.0275 * rough) + vec2(-0.572, 0.022) * rough + vec2(1.04, -0.04);
+  c += studio(r, rough) * (fe * ab.x + max(ab.y, 0.0)) * so * mix(1.0, 0.45 + 0.55 * sh, 0.6);
+  if (s.coat > 0.0) c += studio(reflect(-v, gn), 0.10) * (0.04 + 0.6 * pow(1.0 - sat(dot(gn, v)), 5.0)) * s.coat * so;
+  c += s.albedo * pow(1.0 - nv, 3.0) * s.fuzz * (skylight(n) * ao + 0.6 * sh);
+  return c + s.glow;
+}
+
+float ink(float d, float w) { float f = max(fwidth(d), 1e-4); return clamp((w - abs(d)) / f + 0.5, 0.0, 1.0) * min(1.0, 2.0 * w / f + 0.25); }
+float fill(float d) { return clamp(0.5 - d / max(fwidth(d), 1e-4), 0.0, 1.0); }
+float rbox(vec2 p, vec2 h, float r) { vec2 q = abs(p) - h + r; return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r; }
+
+in vec3 vP, vN, vT;
+in vec2 vBraid;
+in float vBoot;
+flat in int vCable;
+uniform vec3 uHue[6];
+uniform float uHot[6], uStir[6], uFine;
+
+void main() {
+  vec3 gn = normalize(vN), t = normalize(vT), b = cross(gn, t);
+  vec3 hue = uHue[vCable];
+  Surf s = Surf(hue, 0.72, 0.0, gn, vec3(0.0), 1.0, 0.0, 0.9);
+  if (vBoot > 0.5) {
+    // Moulded strain relief.
+    s.albedo = vec3(0.022, 0.022, 0.025); s.rough = 0.48; s.fuzz = 0.25;
+  } else {
+    // Two-over-two braid: opposed ribbons of yarn, each cell bulging where it surfaces.
+    const float K = 7.0;
+    float along = vBraid.x * 3.55, round_ = vBraid.y * K;
+    vec2 q = vec2(round_ + along, round_ - along);
+    vec2 c = floor(q), f = fract(q);
+    float over = mod(c.x + c.y, 2.0);
+    vec2 r = over > 0.5 ? f.xy : f.yx;
+    float across = r.x * 2.0 - 1.0, len = r.y * 2.0 - 1.0;
+    float px = max(length(dFdx(q)), length(dFdy(q))) * mix(uFine, 1.0, uStir[vCable]);
+    float detail = 1.0 - smoothstep(0.32, 0.95, px);
+    float bulge = sqrt(max(0.0, 1.0 - across * across * 0.92)) * (1.0 - 0.35 * len * len);
+    // Lattice directions back on the surface.
+    vec3 dx = normalize(b * 1.0 + t * 0.9), dy = normalize(b * 1.0 - t * 0.9);
+    vec3 sa = over > 0.5 ? dx : dy, sl = over > 0.5 ? dy : dx;
+    float yarn = sin(r.x * 28.0) * 0.5 + 0.5;
+    s.n = normalize(gn + (sa * across * 0.62 + sl * len * 0.26) * detail);
+    float tone = mix(0.80, 0.42 + 0.66 * bulge, detail);
+    tone *= mix(1.0, 0.88 + 0.12 * yarn, detail * (1.0 - smoothstep(0.04, 0.12, px)));
+    tone *= over > 0.5 ? 1.05 : 0.93;
+    s.albedo = hue * tone * (0.94 + 0.12 * hash(c));
+    s.ao = mix(1.0, 0.45 + 0.55 * bulge, detail);
+  }
+  float rim = pow(1.0 - sat(dot(gn, normalize(uEye - vP))), 2.0);
+  s.glow += (hue + 0.03) * (rim * 0.42 + 0.05) * uHot[vCable];
+  oColor = vec4(pack(lit(s, vP, gn)).rgb, uStir[vCable]);
+}
+"
+
+pub const AO_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uDepth;
+uniform sampler2D uShadow;
+uniform mat4 uInv, uSunVP;
+uniform vec3 uEye;
+uniform vec2 uSize;
+uniform float uReach;
+out vec4 oColor;
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+// Penumbra grows with the distance to whatever casts it.
+float shadow(vec3 p, vec3 n) {
+  vec4 s = uSunVP * vec4(p + n * 0.05, 1.0);
+  vec3 q = s.xyz * 0.5 + 0.5;
+  if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return 1.0;
+  float a0 = ign(gl_FragCoord.xy) * 6.2831853;
+  float bias = 0.0011, sum = 0.0, cnt = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float f = (float(i) + 0.5) / 8.0, a = a0 + float(i) * 2.399963;
+    float z = textureLod(uShadow, q.xy + vec2(cos(a), sin(a)) * sqrt(f) * 0.030, 0.0).r;
+    if (z < q.z - bias) { sum += z; cnt += 1.0; }
+  }
+  if (cnt < 0.5) return 1.0;
+  float gap = (q.z - sum / cnt) * 90.0;
+  float r = clamp(gap * 0.16, 0.07, 1.7) / 60.0;
+  float lit = 0.0;
+  for (int i = 0; i < 14; i++) {
+    float f = (float(i) + 0.5) / 14.0, a = a0 + float(i) * 2.399963;
+    float z = textureLod(uShadow, q.xy + vec2(cos(a), sin(a)) * sqrt(f) * r, 0.0).r;
+    lit += step(q.z - bias - r * 0.10, z);
+  }
+  return lit / 14.0;
+}
+vec3 at(vec2 q) { vec4 p = uInv * vec4(vec3(q, textureLod(uDepth, q, 0.0).r) * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
+void main() {
+  vec3 p = at(vQ);
+  vec2 e = 1.0 / uSize;
+  vec3 l = p - at(vQ - vec2(e.x, 0)), r = at(vQ + vec2(e.x, 0)) - p, d = p - at(vQ - vec2(0, e.y)), u = at(vQ + vec2(0, e.y)) - p;
+  vec3 n = cross(dot(l, l) < dot(r, r) ? l : r, dot(d, d) < dot(u, u) ? d : u);
+  n /= max(length(n), 1e-9);
+  float a0 = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float occ = 0.0;
+  for (int i = 0; i < 12; i++) {
+    float f = (float(i) + 0.5) / 12.0, a = a0 + float(i) * 2.399963 * 1.0;
+    vec3 v = at(vQ + vec2(cos(a), sin(a)) * f * uReach * vec2(uSize.y / uSize.x, 1.0)) - p;
+    float vv = dot(v, v), vn = dot(v, n) - 0.035;
+    float w = max(0.0, 1.0 - vv / 4.4);
+    occ += w * w * max(vn, 0.0) / (sqrt(vv) + 0.06);
+  }
+  oColor = vec4(pow(clamp(1.0 - occ * 0.247, 0.0, 1.0), 1.35), shadow(p, n), 0.0, 1.0);
+}
+"
+
+pub const BLUR_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uTex, uDepth;
+uniform vec2 uSize;
+out vec4 oColor;
+float lin(float d) { return 1.0 / (1.0 - d * 0.97); }
+void main() {
+  float d0 = lin(textureLod(uDepth, vQ, 0.0).r), w = 0.0;
+  vec2 sum = vec2(0.0);
+  for (int y = -2; y < 2; y++) for (int x = -2; x < 2; x++) {
+    vec2 q = vQ + (vec2(x, y) + 0.5) / uSize;
+    float k = exp(-abs(lin(textureLod(uDepth, q, 0.0).r) - d0) * 14.0) + 1e-3;
+    sum += textureLod(uTex, q, 0.0).rg * k; w += k;
+  }
+  oColor = vec4(sum / w, 0.0, 1.0);
+}
+"
+
+pub const DOWN_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uTex;
+uniform vec2 uSize;
+uniform float uPacked;
+out vec4 oColor;
+// Undoes the scene's compressed storage.
+vec3 open(vec3 c) { float m = min(max(c.r, max(c.g, c.b)), 0.97); return c / (1.0 - m); }
+vec3 tap(vec2 q) { vec3 c = texture(uTex, q).rgb; return uPacked > 0.5 ? open(c) : c; }
+void main() {
+  vec2 e = 1.0 / uSize;
+  vec3 c = tap(vQ) * 0.25;
+  c += (tap(vQ + e * vec2(-1, -1)) + tap(vQ + e * vec2(1, -1)) + tap(vQ + e * vec2(-1, 1)) + tap(vQ + e * vec2(1, 1))) * 0.125;
+  c += (tap(vQ + e * vec2(-2, 0)) + tap(vQ + e * vec2(2, 0)) + tap(vQ + e * vec2(0, 2)) + tap(vQ + e * vec2(0, -2))) * 0.0625;
+  oColor = vec4(min(c, vec3(24.0)), 1.0);
+}
+"
+
+pub const UP_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uTex, uBase;
+uniform vec2 uSize;
+out vec4 oColor;
+void main() {
+  vec2 e = 1.0 / uSize;
+  vec3 c = vec3(0.0);
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c += texture(uTex, vQ + vec2(x, y) * e).rgb * float((2 - abs(x)) * (2 - abs(y)));
+  oColor = vec4(mix(texture(uBase, vQ).rgb, c / 16.0, 0.62), 1.0);
+}
+"
+
+pub const FINAL_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uTex, uBloom, uSoft, uDepth;
+uniform mat4 uInv;
+uniform vec3 uEye;
+uniform float uFocus, uTime;
+out vec4 oColor;
+// Undoes the scene's compressed storage.
+vec3 open(vec3 c) { float m = min(max(c.r, max(c.g, c.b)), 0.97); return c / (1.0 - m); }
+// Khronos PBR Neutral: keeps the colour coding honest while rolling off highlights.
+vec3 tone(vec3 c) {
+  float x = min(c.r, min(c.g, c.b)), o = x < 0.08 ? x - 6.25 * x * x : 0.04;
+  c -= o;
+  float p = max(c.r, max(c.g, c.b));
+  if (p < 0.76) return c;
+  float d = 0.24, np = 1.0 - d * d / (p + d - 0.76);
+  c *= np / p;
+  return mix(c, vec3(np), 1.0 - 1.0 / (0.15 * (p - np) + 1.0));
+}
+void main() {
+  vec4 w = uInv * vec4(vec3(vQ, texture(uDepth, vQ).r) * 2.0 - 1.0, 1.0);
+  vec3 p = w.xyz / w.w;
+  // The clutter behind the mat falls gently out of focus.
+  float soft = clamp((-p.z - 14.8) / 9.0, 0.0, 0.85) + clamp((p.z - 16.5) / 7.0, 0.0, 0.6);
+  vec4 lit = texture(uTex, vQ);
+  vec3 c = mix(open(lit.rgb), texture(uSoft, vQ).rgb, clamp(soft, 0.0, 0.85));
+  c = mix(c, texture(uBloom, vQ).rgb, 0.055);
+  vec2 v = vQ - 0.5;
+  c *= 1.0 - 0.62 * smoothstep(0.18, 0.95, dot(v, v) * 2.0);
+  c *= 1.12;
+  c = tone(c);
+  c = mix(c * 12.92, 1.055 * pow(max(c, 1e-5), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  c = mix(c, c * c * (3.0 - 2.0 * c), 0.16);
+  oColor = vec4(c, clamp(lit.a, 0.0, 1.0));
+}
+"
+
+pub const SPARK_VS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(location=0) in vec4 aPos;
+layout(location=1) in vec4 aCol;
+uniform mat4 uVP;
+uniform float uScale;
+out vec4 vCol;
+void main() {
+  gl_Position = uVP * vec4(aPos.xyz, 1.0);
+  gl_PointSize = max(2.0, aPos.w * uScale / gl_Position.w);
+  vCol = aCol;
+}
+"
+
+pub const SPARK_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec4 vCol;
+out vec4 oColor;
+void main() {
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  vec3 c = vCol.rgb * vCol.a * (exp(-d * d * 7.0) * 2.0 + exp(-d * 2.6) * 0.35) * step(d, 1.0);
+  float m = max(c.r, max(c.g, c.b));
+  oColor = vec4(c / (1.0 + m), min(m, 1.0));
+}
+"
+
+/// Temporal reconstruction at the screen's own resolution. Every frame is rendered with a different
+/// sub-pixel offset; each screen pixel gathers the samples that fell near its centre and adds them
+/// to what earlier frames found there, followed back through the camera's movement. Alpha holds how
+/// much evidence a pixel has collected.
+pub const TIME_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uTex, uDepth, uPast;
+uniform mat4 uInv, uPrev;
+uniform vec2 uSize, uOut, uJit;
+uniform float uHold, uFree;
+out vec4 oColor;
+vec3 ycc(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), c.r - c.b, c.g - 0.5 * (c.r + c.b)); }
+vec3 rgb(vec3 c) { float g = c.x + 0.5 * c.z, t = c.x - 0.5 * c.z; return vec3(t + 0.5 * c.y, g, t - 0.5 * c.y); }
+// Sharp history lookup: Catmull-Rom in five taps.
+vec4 past(vec2 q) {
+  vec2 p = q * uOut, c = floor(p - 0.5) + 0.5, f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w = w1 + w2;
+  vec2 a = (c - 1.0) / uOut, m = (c + w2 / w) / uOut, b = (c + 2.0) / uOut;
+  vec4 r = textureLod(uPast, m, 0.0) * w.x * w.y;
+  r += textureLod(uPast, vec2(m.x, a.y), 0.0) * w.x * w0.y + textureLod(uPast, vec2(a.x, m.y), 0.0) * w0.x * w.y;
+  r += textureLod(uPast, vec2(b.x, m.y), 0.0) * w3.x * w.y + textureLod(uPast, vec2(m.x, b.y), 0.0) * w.x * w3.y;
+  return r / (w.x * w.y + w.x * w0.y + w0.x * w.y + w3.x * w.y + w.x * w3.y);
+}
+void main() {
+  vec2 s = vQ * uSize + uJit;
+  ivec2 top = ivec2(uSize) - 1, i = ivec2(floor(s));
+  float grow = max(uOut.x / uSize.x, 1.0), k = 1.9 * grow * grow;
+  vec3 near = vec3(0.0), wide = vec3(0.0), m1 = vec3(0.0), m2 = vec3(0.0);
+  float wn = 0.0, ww = 0.0, stir = 0.0;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    ivec2 at = clamp(i + ivec2(x, y), ivec2(0), top);
+    vec4 t = texelFetch(uTex, at, 0);
+    vec3 c = ycc(t.rgb);
+    vec2 d = vec2(i + ivec2(x, y)) + 0.5 - s;
+    float r = dot(d, d), a = exp(-k * r), b = exp(-1.9 * r);
+    near += c * a; wn += a; wide += c * b; ww += b;
+    m1 += c; m2 += c * c; stir = max(stir, t.a);
+  }
+  near /= max(wn, 1e-5); wide /= ww; m1 /= 9.0;
+  vec3 dev = sqrt(max(m2 / 9.0 - m1 * m1, 0.0)) * 1.25 + 0.002;
+  // Follow the nearest surface around, so an edge moves with the thing it belongs to.
+  vec2 e = 1.0 / vec2(textureSize(uDepth, 0)), q = s / uSize;
+  float z = textureLod(uDepth, q, 0.0).r;
+  z = min(z, min(min(textureLod(uDepth, q + e, 0.0).r, textureLod(uDepth, q - e, 0.0).r),
+    min(textureLod(uDepth, q + vec2(e.x, -e.y), 0.0).r, textureLod(uDepth, q + vec2(-e.x, e.y), 0.0).r)));
+  vec4 w = uInv * vec4(vec3(vQ, z) * 2.0 - 1.0, 1.0);
+  vec4 o = uPrev * vec4(w.xyz / w.w, 1.0);
+  vec2 was = uFree > 0.5 ? vQ : o.xy / o.w * 0.5 + 0.5;
+  float n = 0.0;
+  vec3 h = wide;
+  if (uHold > 0.0 && all(greaterThan(was, vec2(0.0))) && all(lessThan(was, vec2(1.0)))) {
+    vec4 t = uFree > 0.5 ? texelFetch(uPast, ivec2(gl_FragCoord.xy), 0) : past(was);
+    n = clamp(t.a * 32.0, 0.0, uHold);
+    h = ycc(max(t.rgb, 0.0));
+    if (uFree < 0.5) {
+      n = min(n, uHold * (1.0 - stir));
+      // Anything the neighbourhood cannot explain is out of date.
+      vec3 u = abs(h - m1) / dev;
+      float far = max(u.x, max(u.y, u.z));
+      if (far > 1.0) { h = m1 + (h - m1) / far; n *= 1.0 - clamp((far - 1.0) * 0.4, 0.0, 1.0); }
+    }
+  }
+  // With little evidence yet, lean on the wider and smoother estimate.
+  vec3 c = mix(wide, near, clamp(n * 0.5, 0.0, 1.0));
+  float gain = mix(1.0, clamp(wn, 0.02, 1.0), clamp(n * 0.5, 0.0, 1.0));
+  oColor = vec4(rgb(mix(h, c, gain / (n + gain))), (n + gain) / 32.0);
+}
+"
+
+/// The last step to the screen: a restrained sharpen and a slight grain.
+pub const OUT_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform sampler2D uTex;
+out vec4 oColor;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy), top = textureSize(uTex, 0) - 1;
+  vec3 c = texelFetch(uTex, p, 0).rgb;
+  vec3 a = texelFetch(uTex, max(p - ivec2(1, 0), 0), 0).rgb, b = texelFetch(uTex, min(p + ivec2(1, 0), top), 0).rgb;
+  vec3 d = texelFetch(uTex, max(p - ivec2(0, 1), 0), 0).rgb, e = texelFetch(uTex, min(p + ivec2(0, 1), top), 0).rgb;
+  vec3 lo = min(c, min(min(a, b), min(d, e))), hi = max(c, max(max(a, b), max(d, e)));
+  c = clamp(c + (c * 4.0 - a - b - d - e) * 0.11, lo, hi);
+  float g = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  oColor = vec4(c + (g - 0.5) * 0.006, 1.0);
+}
+"
