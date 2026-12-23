@@ -58,8 +58,8 @@ playable copy stays current.
 | `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), knobs and switches (`dials`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
 | `web/` | The browser side: the renderer (`view`), cable surface (`cord`), page exports (`exports`), browser imports (`gl`), GLSL (`shaders`), plus `host.js` and `page.html`. |
 
-The renderer lowers its resolution when it cannot hold 60 fps, down to half the screen's, and climbs
-back when it can. It stops drawing while nothing moves.
+The renderer lowers its resolution when it cannot hold 60 fps, and climbs back when it can. On phones it
+stays below full resolution, so they don't overheat and slow down. It stops drawing while nothing moves.
 
 ## Licence
 
