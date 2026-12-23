@@ -1,22 +1,22 @@
 /// The objects on the desk, modelled at the scale of `layout.blood`.
 namespace patchbay
 
-priv fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
-priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+pub fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
 
-priv fn chrome() -> Paint { paint(0xdcdcde, 0.20, 1.0, TURNED) }
+pub fn chrome() -> Paint { paint(0xdcdcde, 0.20, 1.0, TURNED) }
 priv fn satin() -> Paint { paint(0xbcbdc2, 0.34, 1.0, TURNED) }
 priv fn black_plastic() -> Paint { paint(0x17181a, 0.38, 0.0, PLAIN) }
 
 /// Runs `f` with the modelling frame moved by `t`.
-priv fn Mesh.placed(mut m: Mesh, t: math.Transform, f: (mut Mesh) -> ()) {
+pub fn Mesh.placed(mut m: Mesh, t: math.Transform, f: (mut Mesh) -> ()) {
     let save = m.at
     m.at = save.mul(t)
     f(mut m)
     m.at = save
 }
 
-priv fn shift(x: f32, y: f32, z: f32) -> math.Transform { math.Transform.from_translation(v3(x, y, z)) }
+pub fn shift(x: f32, y: f32, z: f32) -> math.Transform { math.Transform.from_translation(v3(x, y, z)) }
 
 /// A quarter-inch plug with its tip at the origin and its tail up the y axis.
 /// Tip bulb and neck, insulator rings, sleeve, shoulder, cut-knurl grip, colour band, clamp nut.
@@ -49,7 +49,7 @@ pub fn plug(hue: u32) -> Mesh {
 }
 
 /// Threaded bushing, bevelled hex nut and washer; `y = 0` is the panel. Leaves a true bore.
-priv fn Mesh.jack(mut m: Mesh, rise: f32, bore: f32) {
+pub fn Mesh.jack(mut m: Mesh, rise: f32, bore: f32) {
     m.ink = satin()
     m.lathe([v2(0.86, 0.0), v2(0.86, 0.05), v2(0.83, 0.075), v2(0.60, 0.075)], 40)
     m.ink = paint(0xc9cacd, 0.26, 1.0, PLAIN)
@@ -74,7 +74,7 @@ priv fn Mesh.jack(mut m: Mesh, rise: f32, bore: f32) {
 }
 
 /// Dome-head cross screw.
-priv fn Mesh.screw(mut m: Mesh, r: f32, spin: f32) {
+pub fn Mesh.screw(mut m: Mesh, r: f32, spin: f32) {
     m.ink = satin()
     m.lathe([v2(r, 0.0), v2(r, r * 0.22), v2(r * 0.86, r * 0.40), v2(r * 0.55, r * 0.52), v2(0.0, r * 0.56)], 24)
     m.ink = paint(0x0b0b0c, 0.9, 0.0, HOLE)
@@ -153,7 +153,7 @@ pub fn button() -> Mesh {
     move m
 }
 
-priv fn Mesh.lamp(mut m: Mesh, r: f32, channel: f32) {
+pub fn Mesh.lamp(mut m: Mesh, r: f32, channel: f32) {
     m.ink = satin()
     m.lathe([v2(r * 1.6, 0.0), v2(r * 1.55, r * 0.4), v2(r * 1.1, r * 0.5), v2(r * 1.05, r * 0.2)], 24)
     m.ink = paint(0xffffff, 0.18, 0.0, LED)
@@ -386,7 +386,7 @@ priv fn Mesh.pen(mut m: Mesh) {
     m.placed(shift(0.0, 5.2, 0.33)) { mut m => m.block(0.07, 2.35, 0.03, 0.02, 0.02) }
 }
 
-priv fn Mesh.screwdriver(mut m: Mesh) {
+pub fn Mesh.screwdriver(mut m: Mesh) {
     // Along +y: blade tip at the origin.
     m.ink = chrome()
     m.sheet(40, 12) { u, v =>

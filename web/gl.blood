@@ -6,6 +6,7 @@ pub extern service Gl {
     fn use_program(p: u32) = "gl_use";
     /// `kind` is the component count of a float vector array, or 16 for matrices.
     fn floats(name: [u8], kind: u32, xs: [f32]) = "gl_floats";
+    fn number(name: [u8], x: i32) = "gl_number";
     fn bind(name: [u8], unit: u32, tex: u32) = "gl_bind";
     /// `layout` 0: scene vertex (14 floats); 1: cord vertex (2 floats); 2: bare position (3 floats).
     fn mesh(verts: [f32], idx: [u32], layout: u32) -> u32 = "gl_mesh";
@@ -22,6 +23,8 @@ pub extern service Gl {
     fn into(tex: u32, clear: bool) = "gl_into";
     fn resolve(from: u32, to: u32) = "gl_resolve";
     fn state(depth: bool, add: bool) = "gl_state";
+    /// Lay flat colour over the picture by its alpha, leaving the picture's own alpha alone.
+    fn veil() = "gl_veil";
     fn full() = "gl_full";
 }
 
@@ -29,6 +32,9 @@ pub extern service Page {
     fn sfx(id: u32, gain: f32, pan: f32, rate: f32) = "host_sfx";
     fn layer(id: u32, level: f32) = "host_layer";
     fn status(seated: u32, won: u32, clock: f32, round: u32, focus: i32, cursor: u32) = "host_status";
+    /// The table: devices added, whether any hole takes any cable, the blend heard or -1,
+    /// the device on the table, the raised card or -1, the device on its way or -1.
+    fn table(stage: u32, free: u32, blend: i32, on: u32, card: i32, coming: i32) = "host_table";
     /// The control under the pointer or in hand, or -1.
     fn dial(which: i32, at: f32, on: u32) = "host_dial";
     /// Why the board is silent: 0 it is not, 1 muted, 2 switched off.

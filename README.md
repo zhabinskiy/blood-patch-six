@@ -1,7 +1,7 @@
 # Patch Six
 
 A small 3D game for the browser: plug six coloured cables into the matching holes. Every cable you
-connect adds a layer to the music.
+connect adds a layer to the music, and every round you finish brings another device to the desk.
 
 ### [▶ Play in browser](https://patch-six.tino.works/)
 
@@ -20,7 +20,9 @@ model, texture or audio files: the models, textures and sounds are all generated
 | Pull it out | Click a connected cable. |
 | Shape the sound | Drag the knobs on the mixer. Double-click one to reset it. The switches below turn each effect on and off, and **POWER** and **MUTE** do what they say. |
 | Compare two setups | Click the **A/B** switch. Each side remembers its own knobs and switches. |
-| Play again | Finish all six and press **Play again**. The holes change places. |
+| Get the next device | Finish all six and bring it in. The colours then spread over every device on the desk. |
+| Patch freely | Finish all four rounds, or press **Skip to free patching** after any of them. Any cable then fits any hole. |
+| Find the blends | In free patching, share the cables between exactly two devices. Each pair has its own extra layer. |
 
 The speaker button turns sound on and off. The counter in the top left shows the frame rate; click it
 for details about rendering and audio. The game needs a browser with WebGL 2, and works with touch.
@@ -51,11 +53,12 @@ blood test
 ```
 
 `build.sh` rewrites `dist/index.html`. Commit that file with your change, so the
-playable copy stays current.
+playable copy stays current. `./build.sh extra` also builds `build/hand.html`, an experiment where
+you choose devices from a hand of cards.
 
 | Folder | What is in it |
 | --- | --- |
-| `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), knobs and switches (`dials`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
+| `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), the devices (`units`, `devices`) and their music (`tracks`), the banner between rounds (`banner`), knobs and switches (`dials`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
 | `web/` | The browser side: the renderer (`view`), cable surface (`cord`), page exports (`exports`), browser imports (`gl`), GLSL (`shaders`), plus `host.js` and `page.html`. |
 
 The renderer lowers its resolution when it cannot hold 60 fps, and climbs back when it can. On phones it

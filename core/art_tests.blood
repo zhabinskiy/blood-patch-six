@@ -1,7 +1,7 @@
 namespace patchbay
 
 test "the atlas carries every colour word and leaves the gutters clean" {
-    let a = bake_atlas()
+    let a = bake_atlas(false)
     for i in 0u64..6 {
         let ink: u64 = 0
         for y in 0u64..184 { for x in 0u64..512 {

@@ -57,6 +57,7 @@ const env = {
     if (kind === 16) gl.uniformMatrix4fv(l, false, x);
     else gl[`uniform${kind}fv`](l, x);
   },
+  gl_number(np, nn, x) { const l = where(np, nn); if (l) gl.uniform1i(l, x); },
   gl_bind(np, nn, unit, t) {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, table[t].t);
@@ -155,70 +156,92 @@ const env = {
     add ? gl.enable(gl.BLEND) : gl.disable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
   },
+  gl_veil() { gl.disable(gl.DEPTH_TEST); gl.depthMask(true); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); },
   gl_full() { gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); },
   host_sfx: (id, gain, pan, rate) => sfx(id, gain, pan, rate),
   host_layer: (id, level) => { levels[id] = level; mix(id); },
   host_status: (...a) => status(...a),
+  host_table: (...a) => arrange(a),
   host_dial: (i, at, on) => { dial = i < 0 ? "" : reading(i, at, on); hand = i === 11 ? ` (click for ${at > 0.5 ? "A" : "B"})` : i > 8 ? "" : i > 4 ? " (click to switch)" : " (drag to turn)"; },
   host_rack: (p, n) => { set = [...mem.f32(p, n)]; rack(set[9]); },
   host_spin: (on, seconds) => spin(on, seconds),
   host_quiet: (why) => { quiet = why; },
-  host_pcm: (id, p, n) => take(id, mem.f32(p, n).slice()),
+  host_pcm: (id, p, n) => take(id, id < FIRST ? mem.f32(p, n).slice() : short(mem.f32(p, n))),
 };
 
 // ---- sound -----------------------------------------------------------------
 const RATE = 48000, SFX = 24;
-const pcm = [], sounds = [], levels = [0, 0, 0, 0, 0, 0], layers = [];
+const pcm = [], sounds = [], levels = [], layers = [], reels = [];
 let ac = null, out = null, music = null, ear = null, muted = false, loopAt = 0, lastT = -1, lastAt = 0;
-// After the effects come six music layers, the room the DECAY knob opens, and DRIVE's curve.
-const ROOM = SFX + 6, CURVE = SFX + 7, TOTAL = SFX + 8;
-let set = null, fx = null, turning = true, lag = 0;
-const reels = [], STILL = 0.02;
-let worker = null, spare = false;
+// After the effects come the room the DECAY knob opens, DRIVE's curve, then the mode's music parts.
+const ROOM = SFX, CURVE = SFX + 1, FIRST = SFX + 2, PARTS = [6, 20, 30][MODE], TOTAL = FIRST + PARTS;
+// Devices, in the order the module numbers them.
+const DEVICES = ["PS-6", "TB-2", "FRE-3", "01T", "BRK-7"], TEMPO = MODE === 2 ? [92, 130, 74, 150, 172] : [92];
+let set = null, fx = null, turning = true, lag = 0, tempo = 92, afresh = false;
+const STILL = 0.02;
+// Music is kept as 16-bit and turned into a playable buffer only while it is heard.
+const short = (s) => Int16Array.from(s, (x) => Math.max(-1, Math.min(1, x)) * 32767);
+const ready = () => pcm.reduce((n) => n + 1, 0);
+let crew = [], spare = false;
+const jobs = Array.from({ length: TOTAL }, (_, i) => i).filter((i) => i !== CURVE);
+function sooner(device) {
+  if (MODE !== 2) return;
+  const from = FIRST + device * 6, mine = jobs.filter((i) => i >= from && i < from + 6);
+  if (!mine.length) return;
+  const rest = jobs.filter((i) => !mine.includes(i));
+  jobs.splice(0, jobs.length, ...mine, ...rest);
+}
 function take(id, s) {
   if (pcm[id]) return;
   pcm[id] = s;
-  if (ac) load(id);
-  if (pcm.filter(Boolean).length === TOTAL) worker?.terminate();
+  if (ac) id < FIRST ? load(id) : levels[id - FIRST] && mix(id - FIRST);
+  if (ready() === TOTAL) { crew.forEach((w) => w.terminate()); crew = []; }
 }
-// Sounds are rendered off the main thread. If a browser refuses the worker, the page renders them
-// itself, one per pause, so the game is never silent.
+// Sounds are rendered off the main thread, two or three at once. If a browser refuses the workers,
+// the page renders them itself, one per pause, so the game is never silent.
 function render() {
   try {
-    worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async ({ data }) => {
-      let X;
-      const env = {};
-      const m = await WebAssembly.compile(data);
-      for (const i of WebAssembly.Module.imports(m)) env[i.name] = () => 0;
-      env.host_pcm = (id, p, n) => {
-        const s = new Float32Array(X.memory.buffer, p >>> 0, Number(n)).slice();
-        postMessage({ id, s }, [s.buffer]);
+    const url = URL.createObjectURL(new Blob([`let X;
+      const env = {}, short = ${short};
+      onmessage = async ({ data }) => {
+        if (typeof data === "number") return X.pb_sound(${MODE}, data);
+        const m = await WebAssembly.compile(data);
+        for (const i of WebAssembly.Module.imports(m)) env[i.name] = () => 0;
+        env.host_pcm = (id, p, n) => {
+          const x = new Float32Array(X.memory.buffer, p >>> 0, Number(n)), s = id < ${FIRST} ? x.slice() : short(x);
+          postMessage({ id, s }, [s.buffer]);
+        };
+        X = (await WebAssembly.instantiate(m, { env })).exports;
+        X.__wasm_call_ctors?.();
+        postMessage({});
       };
-      X = (await WebAssembly.instantiate(m, { env })).exports;
-      X.__wasm_call_ctors?.();
-      for (let i = 0; i < ${TOTAL}; i++) X.pb_sound(i);
-    }; onunhandledrejection = (e) => { throw e.reason; };`], { type: "text/javascript" })));
-    worker.onmessage = ({ data }) => take(data.id, data.s);
-    worker.onerror = fallback;
-    worker.postMessage(bytes);
+      onunhandledrejection = (e) => { throw e.reason; };`], { type: "text/javascript" }));
+    const hands = Math.max(1, Math.min(MODE ? 3 : 1, (navigator.hardwareConcurrency || 4) - 1));
+    for (let k = 0; k < hands; k++) {
+      const w = new Worker(url);
+      w.onmessage = ({ data }) => { if (jobs.length) w.postMessage(jobs.shift()); if (data.s) take(data.id, data.s); };
+      w.onerror = fallback;
+      w.postMessage(bytes);
+      crew.push(w);
+    }
     let had = 0;
     const watch = setInterval(() => {
-      const n = pcm.filter(Boolean).length;
+      const n = ready();
       if (n === TOTAL || spare) return clearInterval(watch);
       if (n === had) fallback();
       had = n;
-    }, 5000);
+    }, 6000);
   } catch { fallback(); }
 }
 function fallback() {
   if (spare) return;
   spare = true;
-  worker?.terminate();
-  let i = 0;
+  crew.forEach((w) => w.terminate()); crew = [];
+  for (let i = 0; i < TOTAL; i++) if (!pcm[i] && !jobs.includes(i)) jobs.push(i);
   const next = () => {
-    while (i < TOTAL && pcm[i]) i++;
-    if (i === TOTAL) return;
-    X.pb_sound(i);
+    while (jobs.length && pcm[jobs[0]]) jobs.shift();
+    if (!jobs.length) return;
+    X.pb_sound(MODE, jobs.shift());
     setTimeout(next, 60);
   };
   next();
@@ -234,7 +257,7 @@ function load(id) {
     l[i] = s[j] + (f && f * (s[j + 2] - s[j])); r[i] = s[j + 1] + (f && f * (s[j + 3] - s[j + 1]));
   }
   sounds[id] = b;
-  if (id === ROOM) fx.room.buffer = b; else if (id >= SFX) layer(id - SFX);
+  if (id === ROOM) fx.room.buffer = b;
 }
 // A context can claim to run while its clock stands still. Seen on two presses, it is replaced.
 function stalled() {
@@ -260,7 +283,8 @@ function wake() {
     fx = chain(); music.connect(fx.gain); fx.level.connect(out);
     rack(0);
     loopAt = ac.currentTime + 0.05; lag = 0;
-    for (let i = 0; i < TOTAL; i++) load(i);
+    for (let i = 0; i < FIRST; i++) load(i);
+    levels.forEach((on, k) => on && mix(k));
   }
   if (ac.state !== "running") ac.resume().then(icon, icon);
 }
@@ -273,8 +297,8 @@ function chain() {
   f.low.type = "lowpass"; f.low.Q.value = 0.5;
   f.high.type = "highshelf"; f.high.frequency.value = 2600;
   f.gain.connect(f.hot).connect(f.bend).connect(f.cool).connect(f.low).connect(f.high).connect(f.level);
-  // Dotted eighths at 92 beats a minute, crossing from side to side and dulling as they repeat.
-  const time = 60 / 92 * 0.75, a = ac.createDelay(1), b = ac.createDelay(1), dull = ac.createBiquadFilter(), thin = ac.createBiquadFilter();
+  // Dotted eighths at the device's tempo, crossing from side to side and dulling as they repeat.
+  const time = 60 / tempo * 0.75, a = ac.createDelay(1), b = ac.createDelay(1), dull = ac.createBiquadFilter(), thin = ac.createBiquadFilter();
   const left = ac.createStereoPanner(), right = ac.createStereoPanner(), wet = gain();
   a.delayTime.value = b.delayTime.value = time; left.pan.value = -0.55; right.pan.value = 0.55; wet.gain.value = 0.62;
   dull.type = "lowpass"; dull.frequency.value = 3400; dull.Q.value = 0.5; thin.type = "highpass"; thin.frequency.value = 180; thin.Q.value = 0.5;
@@ -283,6 +307,7 @@ function chain() {
   f.back2 = gain(); b.connect(f.back2).connect(dull);
   wet.connect(f.level); wet.connect(f.send); f.high.connect(f.send);
   f.send.connect(f.room).connect(f.level);
+  f.taps = [a, b];
   return f;
 }
 function rack(soft) {
@@ -311,14 +336,14 @@ function rouse(kind) {
 }
 let loudest = 0;
 function heard() {
-  const ready = `${pcm.filter(Boolean).length} of ${TOTAL} sounds ready${spare ? " (made on page)" : ""}`;
-  if (!ac) return `${ready}\naudio starts on your first click`;
+  const done = `${ready()} of ${TOTAL} sounds ready${spare ? " (made on page)" : ""}`;
+  if (!ac) return `${done}\naudio starts on your first click`;
   const x = new Float32Array(ear.fftSize);
   ear.getFloatTimeDomainData(x);
   let peak = 0;
   for (const v of x) peak = Math.max(peak, Math.abs(v));
   loudest = Math.max(loudest, peak);
-  return `${ready}\naudio ${ac.state}, clock ${ac.currentTime.toFixed(1)} s, ${ac.sampleRate / 1000} kHz\noutput level ${peak.toFixed(2)}, loudest ${loudest.toFixed(2)}`;
+  return `${done}\naudio ${ac.state}, clock ${ac.currentTime.toFixed(1)} s, ${ac.sampleRate / 1000} kHz\noutput level ${peak.toFixed(2)}, loudest ${loudest.toFixed(2)}`;
 }
 // Interleaved stereo as a file an ordinary media element can play.
 function wav(s) {
@@ -340,10 +365,18 @@ function icon() {
   $("sound").setAttribute("aria-pressed", String(!muted));
   $("sound").title = muted ? "Turn sound on" : "Turn sound off";
 }
-// Layers all start at the same loop origin and run silently, so any order of patching is in time.
-function layer(i, atOnce) {
-  const src = ac.createBufferSource(), g = ac.createGain(), len = sounds[SFX + i].duration;
-  src.buffer = sounds[SFX + i]; src.loop = true; g.gain.value = 0;
+// Every part starts in step with the same loop origin, so any order of patching is in time.
+function layer(k, atOnce) {
+  const s = pcm[FIRST + k];
+  if (!s) return;
+  if (afresh) { afresh = false; loopAt = ac.currentTime + 0.02; lag = 0; }
+  if (!sounds[FIRST + k]) {
+    const n = s.length / 2, b = ac.createBuffer(2, n, RATE), l = b.getChannelData(0), r = b.getChannelData(1);
+    for (let i = 0; i < n; i++) { l[i] = s[2 * i] / 32767; r[i] = s[2 * i + 1] / 32767; }
+    sounds[FIRST + k] = b;
+  }
+  const src = ac.createBufferSource(), g = ac.createGain(), len = sounds[FIRST + k].duration;
+  src.buffer = sounds[FIRST + k]; src.loop = true; g.gain.value = atOnce ? levels[k] : 0;
   src.connect(g).connect(music);
   const t = Math.max(loopAt, ac.currentTime + 0.02);
   // Coming up to speed covers half the distance, so the loop's origin was set back to match.
@@ -351,10 +384,9 @@ function layer(i, atOnce) {
   if (!turning) src.playbackRate.value = STILL;
   else if (up > 0) { src.playbackRate.setValueAtTime(STILL, t); src.playbackRate.linearRampToValueAtTime(1, t + 2 * up); }
   src.start(t, Math.max(0, t - loopAt - lag) % len);
-  layers[i] = g; reels[i] = src;
-  if (atOnce) g.gain.value = levels[i]; else mix(i);
+  layers[k] = g; reels[k] = src;
 }
-// The power switch. Off, every layer slows together to a stop, sinking in pitch; on, they start
+// The power switch. Off, every part slows together to a stop, sinking in pitch; on, they start
 // again from the top of the loop and spin up.
 function spin(on, seconds) {
   turning = !!on;
@@ -362,6 +394,7 @@ function spin(on, seconds) {
   const t = ac.currentTime + 0.02;
   if (!on) {
     for (const r of reels) {
+      if (!r) continue;
       const now = r.playbackRate.value;
       r.playbackRate.cancelScheduledValues(t);
       r.playbackRate.setValueAtTime(now, t);
@@ -370,12 +403,22 @@ function spin(on, seconds) {
     }
     return;
   }
-  layers.forEach((g, i) => { g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(0, t, 0.015); reels[i].stop(t + 0.12); });
-  loopAt = t; lag = seconds / 2;
-  for (let i = 0; i < 6; i++) if (sounds[SFX + i]) layer(i, true);
+  layers.forEach((g, i) => { if (!g) return; g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(0, t, 0.015); reels[i].stop(t + 0.12); layers[i] = reels[i] = null; });
+  loopAt = t; lag = seconds / 2; afresh = false;
+  levels.forEach((level, k) => level && layer(k, true));
 }
-function mix(i) {
-  if (layers[i]) layers[i].gain.setTargetAtTime(levels[i], ac.currentTime + (levels[i] ? 0.12 : 0), levels[i] ? 0.18 : 0.06);
+function mix(k) {
+  if (!ac) return;
+  if (levels[k] && !layers[k]) layer(k);
+  const g = layers[k], src = reels[k];
+  if (!g) return;
+  g.gain.setTargetAtTime(levels[k], ac.currentTime + (levels[k] ? 0.12 : 0), levels[k] ? 0.18 : 0.06);
+  // A part unheard for a moment gives its memory back.
+  if (!levels[k]) setTimeout(() => {
+    if (levels[k] || layers[k] !== g) return;
+    try { src.stop(); } catch {}
+    g.disconnect(); layers[k] = reels[k] = null; sounds[FIRST + k] = undefined;
+  }, 600);
 }
 function sfx(id, gain, pan, rate) {
   if (!ac || !sounds[id]) return;
@@ -404,16 +447,54 @@ function reading(i, at, on) {
   const now = i === 0 ? `${db > 0.05 ? "+" : ""}${db.toFixed(1).replace("-0.0", "0.0").replace("-", "−")} dB` : i === 2 ? (tone ? `${tone}% ${at < 0.5 ? "darker" : "brighter"}` : "neutral") : `${pct}%`;
   return `${KNOBS[i]}: ${now}${on ? "" : ", switched off"}`;
 }
+const GENRES = ["dusty lo-fi", "acid techno", "slow dub", "chiptune", "jungle"];
+const BLENDS = [["Acid Lounge", 0, 1], ["Slow Smoke", 0, 2], ["Save Point", 0, 3], ["Deep Acid", 1, 2], ["Boss Fight", 1, 3], ["Space Station", 2, 3]];
+let desk = { stage: 0, free: 0, blend: -1, on: 0, card: -1, coming: -1 };
+function arrange([stage, free, blend, on, card, coming]) {
+  if (on !== desk.on) {
+    // Another device, another tempo: its loops start from the top when the first plug lands.
+    tempo = TEMPO[on]; afresh = true;
+    if (fx) fx.taps.forEach((d) => d.delayTime.setTargetAtTime(60 / tempo * 0.75, ac.currentTime, 0.05));
+  }
+  if (card >= 0 && card !== desk.card) sooner(card);
+  desk = { stage, free, blend, on, card, coming };
+}
+function hint(seated, won, round, focus, cursor) {
+  const { stage, free, blend, on, card, coming } = desk, name = NAMES[focus];
+  if (dial) return dial + (cursor === 1 ? hand : "");
+  if (card >= 0) return `${DEVICES[card]}: ${GENRES[card]}, ${TEMPO[card]} BPM${cursor === 3 ? ". Click to put it on the table" : ""}`;
+  if (coming >= 0) return `Here comes the ${DEVICES[coming]}: ${GENRES[coming]}`;
+  if (quiet && (seated || won) && focus < 0) return quiet === 1 ? "The mixer is muted" : "The mixer is switched off";
+  if (won) return "";
+  if (focus >= 0) return cursor !== 2 ? `${name} cable` : free ? `${name}: any open hole will do` : `${name}: click the ${name.toLowerCase()} hole`;
+  if (blend >= 0) return `${BLENDS[blend][0]}: ${DEVICES[BLENDS[blend][1]]} and ${DEVICES[BLENDS[blend][2]]} blended`;
+  if (seated) return "";
+  if (free) return "Any cable fits any hole now. Share them between two devices to find a blend";
+  if (MODE === 2) return "Match the cables to the holes, or play another device from your hand";
+  if (stage) return `Match the colours again. The ${DEVICES[stage]} has holes too`;
+  return round ? "The holes have moved. Match the colours again." : "Pick up a cable and match its colour on the box";
+}
+// The panel behind the rack's buttons, and the device in it, are drawn by the scene. This says where.
+function banner() {
+  if ($("done").hidden) return;
+  const v = canvas.getBoundingClientRect(), a = $("done").getBoundingClientRect(), s = $("stage").getBoundingClientRect(), w = v.width / 2, h = v.height / 2;
+  X.pb_banner(H, (a.left + a.width / 2 - v.left) / w - 1, 1 - (a.top + a.height / 2 - v.top) / h, a.width / 2 / w, a.height / 2 / h,
+    1 - (s.top + s.height / 2 - v.top) / h, s.height / 2 / h, 10 / h);
+}
 function status(seated, won, clock, round, focus, cursor) {
-  canvas.style.cursor = ["default", "grab", "grabbing"][cursor];
-  const secs = Math.floor(clock), key = [seated, won, won ? secs : 0, focus, round, cursor, dial, quiet].join();
+  canvas.style.cursor = ["default", "grab", "grabbing", "pointer"][cursor];
+  const secs = Math.floor(clock), key = [seated, won, won ? secs : 0, focus, round, cursor, dial, quiet, ...Object.values(desk)].join();
   if (key === shown) return;
   shown = key;
   $("count").textContent = `${seated} of 6 connected`;
-  $("hint").textContent = dial ? dial + (cursor === 1 ? hand : "") : quiet && (seated || won) && focus < 0 ? (quiet === 1 ? "The mixer is muted" : "The mixer is switched off") : won ? "" : focus >= 0 ? (cursor === 2 ? `${NAMES[focus]}: click the ${NAMES[focus].toLowerCase()} hole` : `${NAMES[focus]} cable`)
-    : seated === 0 ? (round ? "The holes have moved. Match the colours again." : "Pick up a cable and match its colour on the box") : "";
-  $("done").hidden = !won;
-  if (won) $("time").textContent = `All six patched in ${secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`}`;
+  $("hint").textContent = hint(seated, won, round, focus, cursor);
+  $("done").hidden = !won || desk.coming >= 0;
+  // The module is in the middle of a frame here and takes no calls until it is done.
+  if (MODE === 1) queueMicrotask(banner);
+  if (!won) return;
+  $("time").textContent = `All six patched in ${secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`}`;
+  $("skip").hidden = MODE !== 1 || desk.stage === 3;
+  $("again").textContent = MODE !== 1 ? "Play again" : desk.stage < 3 ? `Bring in the ${DEVICES[desk.stage + 1]}` : "Unlock free patching";
 }
 // The canvas matches the screen's pixels, up to two per point; the scene is rendered at `scale` times
 // that and rebuilt at full size over successive frames. The scale steps down when 60 fps slips and
@@ -473,15 +554,15 @@ async function main() {
   if (!gl) return fail("This game needs WebGL 2, which this browser has turned off.");
   const m = await WebAssembly.instantiate(bytes, { env });
   X = m.instance.exports; X.__wasm_call_ctors?.();
-  X.pb_sound(CURVE);
+  X.pb_sound(MODE, CURVE);
   render();
   const pause = () => new Promise((r) => setTimeout(r));
   await pause();
-  H = X.pb_open((Date.now() & 0x7fffffff) | 1, matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0);
-  for (let i = 0; i < 3; i++) { await pause(); X.pb_bake(H, i); }
+  H = X.pb_open((Date.now() & 0x7fffffff) | 1, matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0, MODE);
+  for (let i = 0; i < (MODE ? 4 : 3); i++) { await pause(); X.pb_bake(H, i); }
   fit();
   // Resizing clears a canvas, so repaint before the browser shows it.
-  new ResizeObserver(() => { if (fit()) X.pb_frame(H, 0, 1); }).observe(canvas);
+  new ResizeObserver(() => { banner(); if (fit()) X.pb_frame(H, 0, 1); }).observe(canvas);
   // Safari runs animation frames at half rate or less in an embedded page until the first click, but
   // still delivers mouse movement in full, so until then movement draws too. Speeds seen before the
   // click describe that limit, not this machine, and must not lower the quality.
@@ -493,6 +574,10 @@ async function main() {
   canvas.addEventListener("pointerup", (e) => { if (!e.button) { if (e.pointerType !== "touch") send(0)(e); send(2)(e); } });
   canvas.addEventListener("pointercancel", send(3));
   $("again").addEventListener("click", () => X.pb_deal(H));
+  $("stage").addEventListener("click", () => X.pb_deal(H));
+  // The device follows the pointer over the whole panel, buttons included.
+  $("done").addEventListener("pointermove", send(0));
+  $("skip").addEventListener("click", () => X.pb_unlock(H));
   $("sound").addEventListener("click", () => {
     muted = !muted;
     wake();

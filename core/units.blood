@@ -1,0 +1,528 @@
+/// The devices with holes: their shapes, where they stand, and the two ways a table fills with them.
+///
+/// `RACK`: new devices drop in as rounds are won, their holes join the box's, and any two devices
+/// sharing the cables unlock a blend. `HAND`: one six-hole device at a time, chosen from a fan of cards.
+namespace patchbay
+
+/// One box, as first released.
+pub const CLASSIC: u32 = 0
+pub const RACK: u32 = 1
+pub const HAND: u32 = 2
+
+pub const BOX: u64 = 0
+pub const ACID: u64 = 1
+pub const DUB: u64 = 2
+pub const CHIP: u64 = 3
+pub const BREAK: u64 = 4
+
+/// What a hole wants when it is not one cable's: any of them, or none.
+pub const ANY: u64 = 90
+pub const SHUT: u64 = 91
+priv const MODELS: [str; 5] = ["PS-6", "TB-2", "FRE-3", "01T", "BRK-7"]
+
+pub struct Spec {
+    pub model: u64
+    pub hx: f32
+    pub hz: f32
+    pub h: f32
+    pub round: bool
+    /// Holes on the lid, and where each one's lamp sits beside it.
+    pub holes: Vec<math.Vec2>
+    pub lamp: math.Vec2
+    pub bpm: f32
+}
+
+pub fn spec_of(model: u64, six: bool) -> Spec {
+    match model {
+        1 => if six {
+            Spec { model, hx: 6.9, hz: 4.5, h: 2.2, round: false, holes: [v2(-5.0, -0.95), v2(-1.0, -0.95), v2(3.0, -0.95), v2(-3.0, 2.0), v2(1.0, 2.0), v2(5.0, 2.0)], lamp: v2(1.08, -0.80), bpm: 130.0 }
+        } else {
+            Spec { model, hx: 4.0, hz: 3.8, h: 2.2, round: false, holes: [v2(-1.8, 1.15), v2(1.8, 1.15)], lamp: v2(1.08, -0.80), bpm: 92.0 }
+        }
+        2 => if six {
+            Spec { model, hx: 5.6, hz: 5.6, h: 2.3, round: true, holes: [v2(-2.9, -1.67), v2(0.0, -3.35), v2(2.9, -1.67), v2(-2.9, 1.67), v2(0.0, 3.25), v2(2.9, 1.67)], lamp: v2(1.0, -0.90), bpm: 74.0 }
+        } else {
+            Spec { model, hx: 4.5, hz: 4.5, h: 2.3, round: true, holes: [v2(-1.95, 0.95), v2(0.0, -2.1), v2(1.95, 0.95)], lamp: v2(1.0, -0.90), bpm: 92.0 }
+        }
+        3 => if six {
+            Spec { model, hx: 6.7, hz: 4.5, h: 2.0, round: false, holes: [v2(-0.9, -1.55), v2(2.0, -1.55), v2(4.9, -1.55), v2(-0.9, 1.85), v2(2.0, 1.85), v2(4.9, 1.85)], lamp: v2(1.05, -0.85), bpm: 150.0 }
+        } else {
+            Spec { model, hx: 4.2, hz: 4.4, h: 2.0, round: false, holes: [v2(-2.55, 1.75), v2(0.0, 1.75), v2(2.55, 1.75)], lamp: v2(1.05, -0.85), bpm: 92.0 }
+        }
+        4 => Spec { model, hx: 6.9, hz: 4.3, h: 2.6, round: false, holes: [v2(-5.3, 1.75), v2(-3.2, 0.85), v2(-1.08, 0.40), v2(1.08, 0.40), v2(3.2, 0.85), v2(5.3, 1.75)], lamp: v2(0.0, -1.35), bpm: 172.0 }
+        _ => Spec { model, hx: BOX_HX, hz: BOX_HZ, h: BOX_H, round: false, holes: Vec.from_fn(CABLES) { i => math.Vec2.new(column(i, BOX_PITCH), BOX_JACK_Z) }, lamp: v2(0.0, -1.55), bpm: 92.0 }
+    }
+}
+
+/// Something with a flat top that cables lie on and around.
+@derive(Copy)
+pub struct Solid { pub x: f32, pub z: f32, pub hx: f32, pub hz: f32, pub h: f32, pub round: bool }
+
+pub struct Unit {
+    pub spec: Spec
+    /// Its first hole's number among all holes.
+    pub first: u64
+    /// In the picture at all, and standing on the table ready for plugs.
+    pub out: bool
+    pub live: bool
+    x: motion.Value
+    y: motion.Value
+    z: motion.Value
+    pub drop: motion.Value
+    pub lean_x: motion.Value
+    pub lean_z: motion.Value
+    /// Seconds until a device on its way starts to fall.
+    wait: f32
+    /// Seconds in the air from the banner, or -1 when it did not come that way.
+    fly: f32
+    /// 1 on the table, 0 in the hand; its place in the fan; how far the pointer has raised it.
+    on: motion.Value
+    seat: motion.Value
+    pub lift: motion.Value
+}
+
+pub const SETTLE_IN: motion.Spring = motion.Spring { duration: 0.42, bounce: 0.0 }
+priv const SLIDE_OVER: motion.Spring = motion.Spring { duration: 0.70, bounce: 0.10 }
+priv const DEAL_OUT: motion.Spring = motion.Spring { duration: 0.50, bounce: 0.12 }
+priv const RAISE: motion.Spring = motion.Spring { duration: 0.26, bounce: 0.24 }
+priv const HIGH: f32 = 30.0
+
+pub fn Unit.new(model: u64, six: bool, first: u64, x: f32, z: f32) -> Unit {
+    let o = motion.rest(0.0)
+    Unit { spec: spec_of(model, six), first, out: false, live: false, x: motion.rest(x), y: o, z: motion.rest(z), drop: o, lean_x: o, lean_z: o, wait: 0.0, fly: -1.0, on: o, seat: o, lift: o }
+}
+
+/// The devices of a mode, the first already on the table.
+pub fn units_of(mode: u32) -> Vec<Unit> {
+    let out: Vec<Unit> = [Unit.new(BOX, true, 0, 0.0, BOX_Z)]
+    if mode == RACK {
+        out.push(Unit.new(ACID, false, 6, -14.7, -7.3))
+        out.push(Unit.new(DUB, false, 8, 14.8, -7.0))
+        out.push(Unit.new(CHIP, false, 11, 8.6, 6.0))
+    }
+    if mode == HAND {
+        out.push(Unit.new(ACID, true, 0, 0.0, 5.6))
+        out.push(Unit.new(DUB, true, 0, 0.0, 5.0))
+        out.push(Unit.new(CHIP, true, 0, 0.0, 5.6))
+        out.push(Unit.new(BREAK, true, 0, 0.0, BOX_Z))
+        for i in 1u64..5 {
+            out[i].out = true
+            out[i].seat = motion.rest((i - 1).to_f32())
+        }
+    }
+    out[0].out = true
+    out[0].live = true
+    out[0].on = motion.rest(1.0)
+    move out
+}
+
+/// The number of holes, and of music parts, a mode has.
+pub fn slots_of(mode: u32) -> u64 { if mode == RACK { 14 } else { CABLES } }
+pub fn tracks_of(mode: u32) -> u64 { if mode == RACK { 14 + BLENDS } else { CABLES } }
+
+/// Every part of a mode, in the order the page asks for them.
+pub fn parts_of(mode: u32) -> u64 { if mode == RACK { 14 + BLENDS } else if mode == HAND { 30 } else { CABLES } }
+
+pub fn part(mode: u32, k: u64) -> Vec<f32> {
+    if k < CABLES { return layer(k.to_u32()) }
+    if mode == HAND {
+        let i = k % CABLES
+        let bpm = spec_of(k / CABLES, true).bpm.to_f64()
+        return match k / CABLES { 1 => acid_part(i, bpm), 2 => dub_part(i, bpm), 3 => chip_part(i, bpm), _ => break_part(i, bpm) }
+    }
+    match k {
+        6 => acid_part(1, 92.0)
+        7 => acid_part(0, 92.0)
+        8 => dub_part(3, 92.0)
+        9 => dub_part(5, 92.0)
+        10 => dub_part(4, 92.0)
+        11 => chip_part(3, 92.0)
+        12 => chip_part(5, 92.0)
+        13 => chip_part(0, 92.0)
+        _ => blend_part(k - 14, 92.0)
+    }
+}
+
+/// What each hole of the rack plays, as printed under it.
+pub const PARTS: [str; 14] = ["DRUM", "BASS", "HATS", "KEYS", "PLUCK", "BELL", "ACID", "909", "SKANK", "SIREN", "REED", "ARP", "LEAD", "NOISE"]
+
+// ---- where they are --------------------------------------------------------
+
+/// The device hole `slot` is on, and which of its holes.
+pub fn Game.owner(g: Game, slot: u64) -> (u64, u64) {
+    if g.mode != RACK { return (g.on, slot) }
+    let u = g.units.len() - 1
+    while u > 0 && g.units[u].first > slot { u -= 1 }
+    (u, slot - g.units[u].first)
+}
+
+priv fn Unit.standing(u: Unit) -> math.Transform {
+    math.Transform.from_rotation_translation(
+        math.Quat.from_euler(.Xyz, u.lean_x.x, 0.0, u.lean_z.x), math.Vec3.new(u.x.x, u.y.x + u.drop.x, u.z.x),
+    )
+}
+
+/// Spacing of the cards in the hand, and how far in front of the camera they float.
+priv fn Game.fan(g: Game) -> (f32, f32, f32) {
+    let far = g.dist * 0.66
+    let tall = far * std.f32.tan(FOV * 0.5)
+    (std.f32.min(tall * 2.0 * g.aspect * 0.235, tall * 0.56), far, tall)
+}
+
+/// Where a device floats in the hand: position, attitude, size.
+priv fn Game.card_pose(g: Game, u: Unit) -> (math.Vec3, math.Quat, f32) {
+    let (gap, far, tall) = g.fan()
+    let (eye, look) = eye_at(g.dist, 0.0, g.pitch)
+    let ahead = look.sub(eye).normalize_or_zero()
+    let up = math.Vec3.X.cross(ahead)
+    let k = u.seat.x - 1.5
+    let lift = u.lift.x
+    // The middle of the fan stands a little higher, as cards in a hand do.
+    // On a tall screen the cards are small, and so is the step up.
+    let y = -0.80 - LENS + 0.48 * gap / tall * lift - 0.022 * k * k
+    let p = eye.add(ahead.scale(far - 1.6 * lift)).add(math.Vec3.X.scale(k * gap)).add(up.scale(y * tall))
+    let size = gap / 14.6 * (1.0 + 0.13 * lift)
+    // Raised, it straightens up and leans toward the pointer.
+    let lean = std.f32.clamp(g.mx * tall * g.aspect / gap - k, -0.6, 0.6) * lift
+    let face = math.Quat.from_rotation_x(std.f32.PI * 0.5 - g.pitch - 0.20 + 0.10 * lift - std.f32.clamp(g.my + 0.7, -0.3, 0.3) * 0.5 * lift)
+    let turn = math.Quat.from_rotation_y(-0.085 * k * (1.0 - 0.75 * lift)).mul(math.Quat.from_rotation_z(-lean * 0.32))
+    let q = face.mul(turn)
+    (p.sub(q.mul_vec3(math.Vec3.new(0.0, u.spec.h * 0.5 * size, 0.0))), q, size)
+}
+
+pub fn Game.unit_frame(g: Game, i: u64) -> math.Transform {
+    let u = g.units[i]
+    if g.mode == RACK && u.out && u.on.x < 0.999 { return g.star_frame(i) }
+    if g.mode != HAND || (u.live && u.on.x > 0.999) { return u.standing() }
+    let (p, q, size) = g.card_pose(u)
+    let k = std.f32.clamp(u.on.x, 0.0, 1.05)
+    let t = std.f32.clamp(k, 0.0, 1.0)
+    let arc = math.Vec3.new(0.0, 15.0 * t * (1.0 - t), 0.0)
+    let home = math.Vec3.new(u.x.x, u.drop.x, u.z.x)
+    math.Transform.from_scale_rotation_translation(math.Vec3.splat(std.f32.lerp(size, 1.0, t)), q.slerp(math.Quat.IDENTITY, t), p.lerp(home, k).add(arc))
+}
+
+/// How much a device is on the move, for the renderer.
+pub fn Game.unit_stir(g: Game, i: u64) -> f32 {
+    let u = g.units[i]
+    std.f32.clamp((u.x.v.abs() + u.y.v.abs() + u.z.v.abs()) * 0.4 + (u.on.v.abs() + u.lift.v.abs() + u.seat.v.abs()) * 3.0, 0.0, 1.0)
+}
+
+/// Tells the cables what stands on the table.
+pub fn Game.solidify(mut g: Game) {
+    g.cables.solids.clear()
+    for u in g.units {
+        if u.live { g.cables.solids.push(Solid { x: u.x.x, z: u.z.x, hx: u.spec.hx, hz: u.spec.hz, h: u.spec.h, round: u.spec.round }) }
+    }
+}
+
+/// Where a plug is thrown at the end of a round. The box moves over for the last device.
+pub fn Game.home(g: Game, i: u64) -> Rest {
+    if g.mode != RACK || g.stage < 3 { return rest_pose(i) }
+    match i {
+        0 => Rest { tip: v2(-11.6, 12.4), dir: v2(0.98, 0.18), c1: v2(-6.0, 4.0), c2: v2(-20.5, 10.0) }
+        1 => Rest { tip: v2(-14.6, 6.2), dir: v2(0.62, 0.78), c1: v2(-4.0, 3.0), c2: v2(-18.5, 0.6) }
+        // These two lie down the gap between the boxes.
+        2 => Rest { tip: v2(-3.2, 12.2), dir: v2(-0.94, 0.34), c1: v2(1.0, 0.8), c2: v2(2.4, 5.0) }
+        3 => Rest { tip: v2(8.8, 12.7), dir: v2(0.91, 0.42), c1: v2(2.6, 1.2), c2: v2(3.4, 5.0) }
+        4 => Rest { tip: v2(16.4, 12.2), dir: v2(-0.35, 0.94), c1: v2(4.2, 1.4), c2: v2(14.6, 1.4) }
+        _ => Rest { tip: v2(17.6, 4.9), dir: v2(0.50, 0.86), c1: v2(6.0, 2.2), c2: v2(12.4, 0.2) }
+    }
+}
+
+// ---- the rack --------------------------------------------------------------
+
+/// Sends the next device in from above.
+priv fn Game.summon(mut g: Game, i: u64, wait: f32) {
+    g.units[i].out = true
+    g.units[i].y = motion.rest(HIGH)
+    g.units[i].wait = wait
+    g.units[i].on = motion.rest(1.0)
+    // The last one needs the box's right-hand side.
+    if i == 3 { motion.retarget(mut g.units[0].x, -5.2) }
+}
+
+/// Out of the banner and across to the table.
+priv fn Game.depart(mut g: Game, i: u64) {
+    g.summon(i, if i == 3 { 0.30 } else { 0.0 })
+    g.units[i].y = motion.rest(0.0)
+    g.units[i].fly = 0.0
+    g.units[i].on = motion.rest(0.0)
+    g.banner.show = i
+}
+
+/// Every device at once, every hole open.
+pub fn Game.unlock(mut g: Game) {
+    if g.mode != RACK || g.free { return }
+    let k: f32 = 0.0
+    // The one on show leaves the banner; the rest come from above.
+    let shown = if g.banner.open.x > 0.5 { g.banner.show } else { CLIMAX }
+    for i in 1u64..g.units.len() {
+        if !g.units[i].out && i == shown {
+            g.depart(i)
+        } else if !g.units[i].out {
+            g.summon(i, 0.25 + 0.28 * k + if i == 3 { 0.35 } else { 0.0 })
+            k += 1.0
+        }
+    }
+    g.stage = 3
+    g.arriving = .None
+    g.tidy()
+    g.open_up()
+}
+
+/// From here on any cable fits any hole.
+priv fn Game.open_up(mut g: Game) {
+    g.free = true
+    g.won = false
+    g.started = false
+    for s in 0u64..g.order.len() { g.order[s] = ANY }
+}
+
+/// Deals the six colours over the devices on the table: every hole of the newest, the rest shared out.
+pub fn Game.spread(mut g: Game) {
+    let picks: Vec<u64> = []
+    let share: [u64; 4] = match g.stage { 0 => [6, 0, 0, 0], 1 => [4, 2, 0, 0], 2 => [2, 1, 3, 0], _ => [1, 1, 1, 3] }
+    for u in 0u64..g.units.len() {
+        let bag: Vec<u64> = Vec.from_fn(g.units[u].spec.holes.len()) { k => g.units[u].first + k }
+        for n in 0u64..share[u] {
+            let k = std.num.min((g.random() * bag.len().to_f32()).to_u64(), bag.len() - 1)
+            picks.push(bag[k])
+            let gone = bag.remove(k) ?? 0
+        }
+    }
+    for s in 0u64..g.order.len() { g.order[s] = SHUT }
+    for c in 0u64..CABLES {
+        let k = std.num.min((g.random() * picks.len().to_f32()).to_u64(), picks.len() - 1)
+        g.order[picks[k]] = c
+        let gone = picks.remove(k) ?? 0
+    }
+}
+
+/// The blend now playing: only while exactly two devices hold plugs.
+pub fn Game.mingle(mut g: Game) {
+    let used: Vec<u64> = []
+    for u in 0u64..g.units.len() {
+        let any = false
+        for l in g.leads { if (l.mode is .Seated) && g.owner(l.slot).0 == u { any = true } }
+        if any { used.push(u) }
+    }
+    let was = g.blend
+    g.blend = .None
+    if used.len() == 2 && !g.dealing {
+        for k in 0u64..BLENDS { if PAIRS[k].0 == used[0] && PAIRS[k].1 == used[1] { g.blend = .Some(k) } }
+    }
+    if g.blend is .Some(k) && !(was is .Some(j) && j == k) {
+        let fresh = !g.found[k]
+        g.found[k] = true
+        g.cue(SFX_WIN, if fresh { 0.55 } else { 0.22 }, 0.0, if fresh { 1.0 } else { 1.5 })
+    }
+}
+
+/// Whether music part `k` is being heard.
+pub fn Game.sounding(g: Game, k: u64) -> bool {
+    if g.mode != RACK { return k / CABLES == g.on && (g.leads[k % CABLES].mode is .Seated) }
+    if k >= 14 { return g.blend is .Some(b) && b == k - 14 }
+    for l in g.leads { if (l.mode is .Seated) && l.slot == k { return true } }
+    false
+}
+
+// ---- the hand --------------------------------------------------------------
+
+/// The card under the pointer.
+pub fn Game.card_under(g: Game) -> Option<u64> {
+    if g.mode != HAND || g.swap is .Some(_) || g.held is .Some(_) || g.turning is .Some(_) { return .None }
+    let best: Option<u64> = .None
+    let near: f32 = 1.0e9
+    for i in 0u64..g.units.len() {
+        let u = g.units[i]
+        if i == g.on { continue }
+        let f = g.unit_frame(i)
+        let n = f.transform_vector3(math.Vec3.Y)
+        let top = f.transform_point3(math.Vec3.new(0.0, u.spec.h, 0.0))
+        let t = top.sub(g.ray.origin).dot(n) / g.ray.dir.dot(n)
+        let q = f.inverse().transform_point3(g.ray.at(t))
+        // Reaching well below its edge, a raised card does not drop away from under the pointer.
+        if t > 0.0 && q.x.abs() < u.spec.hx + 0.3 && q.z > -u.spec.hz - 0.3 && q.z < u.spec.hz + 9.0 * u.lift.x && t < near {
+            near = t
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Plays card `i`: plugs lift out, the devices change places, and the plugs go home in the new one.
+pub fn Game.play_card(mut g: Game, i: u64) {
+    if g.mode != HAND || i == g.on || g.swap is .Some(_) || g.dealing { return }
+    g.swap = .Some(i)
+    g.swap_t = 0.0
+    g.aim = .None
+    let any = false
+    for k in 0u64..CABLES {
+        let l = g.leads[k]
+        if l.mode is .Seated | .Plunge | .Refused {
+            if l.mode is .Refused {
+                l.load()
+                l.mode = .Held
+                l.t = 0.0
+                g.held = .Some(k)
+                g.fresh = g.down
+            } else {
+                l.mode = .Hang
+                l.t = 0.0
+                l.from = l.tip
+                any = true
+            }
+            g.leads[k] = l
+        }
+    }
+    g.cue(SFX_SLIDE, 0.8, 0.0, 0.8)
+    if any { g.cue(SFX_PULL, 0.9, 0.0, 0.9) }
+}
+
+/// A plug lifted clear while the device under it changes.
+pub fn Game.hang(mut g: Game, i: u64, dt: f32) {
+    let l = g.leads[i]
+    l.t += dt
+    let k = motion.ease_at(motion.Ease.snap(), std.f32.min(1.0, l.t / 0.26))
+    let side = l.slot.to_f32() - 2.5
+    let goal = math.Vec3.new(side * 2.3, 6.4 + 0.25 * std.f32.sin(g.time * 5.0 + side), BOX_Z + 0.6)
+    l.tip = l.from.lerp(goal, k)
+    l.up = l.up.lerp(math.Vec3.new(-side * 0.05, 1.0, -0.12), std.f32.min(1.0, dt * 9.0)).normalize_or_zero()
+    g.leads[i] = l
+}
+
+priv fn Game.swapping(mut g: Game, dt: f32) {
+    let .Some(to) = g.swap else { return }
+    let was = g.swap_t
+    g.swap_t += dt
+    if was < 0.16 && g.swap_t >= 0.16 {
+        let old = g.on
+        g.units[old].seat = g.units[to].seat
+        g.units[old].live = false
+        g.units[old].drop = motion.rest(0.0)
+        motion.retarget(mut g.units[old].on, 0.0)
+        motion.retarget(mut g.units[to].on, 1.0)
+        motion.retarget(mut g.units[to].lift, 0.0)
+        g.on = to
+        g.solidify()
+    }
+    if was < 0.60 && g.swap_t >= 0.60 {
+        g.units[to].live = true
+        g.units[to].drop.v = -9.0
+        g.units[to].lean_x.v = 0.35
+        g.solidify()
+        g.cue(SFX_DROP + 1, 0.9, 0.0, 0.62)
+        g.cue(SFX_REJECT, 0.35, 0.0, 0.7)
+        if !g.calm { g.kick.v = 13.0 }
+    }
+    if was < 0.74 && g.swap_t >= 0.74 {
+        let k: f32 = 0.0
+        for i in 0u64..CABLES {
+            let l = g.leads[i]
+            if l.mode is .Hang {
+                l.mode = .Plunge
+                l.t = -0.075 * k
+                l.from = l.tip
+                l.stage = 0
+                g.leads[i] = l
+                k += 1.0
+            }
+        }
+        g.swap = .None
+    }
+}
+
+// ---- moving ----------------------------------------------------------------
+
+pub fn Game.units_move(mut g: Game, dt: f32) {
+    if g.mode == RACK {
+        g.banner_move(dt)
+        g.arrive(dt)
+    }
+    if g.mode == HAND {
+        g.swapping(dt)
+        let before = g.card
+        g.card = if g.touch && !g.down { .None } else { g.card_under() }
+        if g.card is .Some(i) && !(before is .Some(j) && j == i) { g.cue(SFX_HOVER, 0.5, g.units[i].seat.x * 8.0 - 12.0, 0.75 + 0.08 * i.to_f32()) }
+    }
+    for i in 0u64..g.units.len() {
+        let u = g.units[i]
+        let x = u.x
+        motion.advance(mut g.units[i].x, SLIDE_OVER, dt, 0.0)
+        motion.advance(mut g.units[i].drop, FLINCH, dt, 0.0)
+        motion.advance(mut g.units[i].lean_x, FLINCH, dt, 0.0)
+        motion.advance(mut g.units[i].lean_z, FLINCH, dt, 0.0)
+        if g.mode == HAND {
+            let raised = g.card is .Some(c) && c == i
+            if i != g.on { motion.retarget(mut g.units[i].lift, if raised { 1.0 } else { 0.0 }) }
+            motion.advance(mut g.units[i].lift, RAISE, dt, 0.0)
+            motion.advance(mut g.units[i].on, DEAL_OUT, dt, 0.0005)
+        }
+        if g.mode == RACK && g.units[i].fly >= 0.0 { motion.advance(mut g.units[i].on, FLY, dt, 0.0005) }
+        if (g.units[i].x.x - x.x).abs() > 0.0005 { g.solidify() }
+    }
+}
+
+priv fn Game.arrive(mut g: Game, dt: f32) {
+    for i in 1u64..g.units.len() {
+        if !g.units[i].out || g.units[i].live { continue }
+        if g.units[i].wait > 0.0 {
+            g.units[i].wait -= dt
+            continue
+        }
+        let x = g.units[i].x.x
+        let first = g.units[i].first
+        let holes = g.units[i].spec.holes.len()
+        let y = g.units[i].y
+        if g.units[i].fly >= 0.0 {
+            // Out of the banner and across, as a card is played.
+            if g.units[i].fly == 0.0 { g.cue(SFX_SLIDE, 0.8, 0.0, 0.8) }
+            g.units[i].fly += dt
+            motion.retarget(mut g.units[i].on, 1.0)
+        } else {
+            // Falls like a thing, then stops like one.
+            y.v = std.f32.max(y.v - 210.0 * dt, -78.0)
+            y.x += y.v * dt
+        }
+        if y.x < 0.0 || g.units[i].fly > FLIGHT {
+            y = motion.rest(0.0)
+            g.units[i].live = true
+            g.units[i].drop.v = -8.0
+            g.units[i].lean_x.v = 0.5
+            g.units[i].lean_z.v = 0.35 * std.f32.signum(x)
+            g.solidify()
+            g.cue(SFX_DROP + 1, 1.0, x, 0.55)
+            g.cue(SFX_REJECT, 0.5, x, 0.66)
+            if !g.calm { g.kick.v = 20.0 }
+            for s in 0..holes { g.pulse[first + s] = 0.12 * s.to_f32() }
+        }
+        g.units[i].y = y
+    }
+    if g.arriving is .Some(i) && g.units[i].live {
+        g.arrived_t += dt
+        if g.arrived_t > 0.55 {
+            g.arriving = .None
+            g.stage = i.to_u32()
+            g.clear_holes()
+        }
+    }
+}
+
+/// The end of a round: the next device, or once all are here, a free table.
+pub fn Game.next(mut g: Game) {
+    if g.dealing || g.arriving is .Some(_) { return }
+    if g.mode != RACK || g.free {
+        g.clear_holes()
+        return
+    }
+    if !g.won { return }
+    if g.stage == 3 {
+        g.open_up()
+        return
+    }
+    let i = g.stage.to_u64() + 1
+    g.arriving = .Some(i)
+    g.arrived_t = 0.0
+    if g.banner.hw > 0.0 { g.depart(i) } else { g.summon(i, if i == 3 { 0.30 } else { 0.0 }) }
+}

@@ -1,0 +1,205 @@
+/// The bodies of the devices. Lids are printed by the shader from `bake_lids`, one region each.
+namespace patchbay
+
+
+priv fn brass() -> Paint { paint(0xd9a94e, 0.26, 1.0, TURNED) }
+priv fn dark() -> Paint { paint(0x17181a, 0.40, 0.0, PLAIN) }
+
+/// Ink of each model's print.
+pub fn print_rgb(model: u64) -> math.Vec3 {
+    let p = match model { 1 => paint(0x202226, 0.5, 0.0, PLAIN), 2 => paint(0xf0e2bd, 0.5, 0.0, PLAIN), 3 => paint(0x3b3a78, 0.5, 0.0, PLAIN), 4 => paint(0x131313, 0.5, 0.0, PLAIN), _ => paint(0xc8c6c0, 0.5, 0.0, PLAIN) }
+    math.Vec3.new(p.r, p.g, p.b)
+}
+
+priv fn Mesh.lid_of(mut m: Mesh, s: Spec, inset: f32, r: f32, base: Paint) {
+    m.ink = Paint { id: LID, ..base }
+    m.placed(shift(0.0, s.h - 0.015, 0.0)) { mut m => m.slab(s.hx - inset, s.hz - inset, r, [v2(0.0, 0.0), v2(0.0, 0.017)]) }
+    for i in 0u64..s.holes.len() {
+        let c = s.holes[i]
+        m.placed(shift(c.x, s.h, c.y)) { mut m =>
+            m.ink = paint(0xffffff, 0.30, 0.0, SLOT_TINT)
+            m.ink.r = i.to_f32()
+            m.lathe([v2(0.96, 0.0), v2(0.96, 0.07), v2(0.92, 0.11), v2(0.80, 0.11), v2(0.80, 0.0)], 48)
+            m.jack(JACK_RISE, 0.315)
+        }
+        m.placed(shift(c.x + s.lamp.x, s.h, c.y + s.lamp.y)) { mut m => m.lamp(0.12, i.to_f32()) }
+    }
+}
+
+priv fn Mesh.feet(mut m: Mesh, x: f32, z: f32) {
+    m.ink = paint(0x0c0c0d, 0.8, 0.0, PLAIN)
+    for sx in [-x, x] { for sz in [-z, z] { m.placed(shift(sx, 0.0, sz)) { mut m => m.lathe([v2(0.42, 0.0), v2(0.48, 0.16)], 24) } } }
+}
+
+priv fn Mesh.screws(mut m: Mesh, x: f32, y: f32, z: f32) {
+    let k: f32 = 0.4
+    for sx in [-x, x] {
+        for sz in [-z, z] {
+            m.placed(shift(sx, y, sz)) { mut m => m.screw(0.18, k) }
+            k += 0.8
+        }
+    }
+}
+
+/// A small dial of the silver box, ribbed, with a white line.
+priv fn Mesh.dial(mut m: Mesh, r: f32, turn: f32, cap: u32) {
+    m.placed(math.Transform.from_rotation_y(turn)) { mut m =>
+        m.ink = dark()
+        m.lathe([v2(r * 1.16, 0.0), v2(r * 1.16, 0.05), v2(r * 1.06, 0.09)], 40)
+        m.sheet(96, 6) { u, v =>
+            let (sn, cs) = std.f32.sin_cos(u * motion.TAU)
+            let q = r * (1.0 - 0.08 * v + 0.030 * std.f32.sin(u * motion.TAU * 16.0) * std.f32.smoothstep(1.0, 0.86, v))
+            v3(q * cs, 0.08 + 0.52 * v, q * sn)
+        }
+        m.ink = paint(cap, 0.32, 0.0, PLAIN)
+        m.lathe([v2(r * 0.92, 0.60), v2(r * 0.86, 0.65), v2(r * 0.74, 0.665), v2(0.0, 0.665)], 40)
+        m.ink = paint(0xf6f3ea, 0.45, 0.0, PLAIN)
+        m.placed(shift(0.0, 0.655, -r * 0.50)) { mut m => m.block(0.035, 0.03, r * 0.40, 0.01, 0.005) }
+    }
+}
+
+/// A soft key.
+priv fn Mesh.key(mut m: Mesh, x: f32, y: f32, z: f32, hx: f32, hz: f32, hex: u32) {
+    m.placed(shift(x, y, z)) { mut m =>
+        m.ink = dark()
+        m.block(hx + 0.06, 0.03, hz + 0.06, 0.06, 0.01)
+        m.ink = paint(hex, 0.42, 0.0, PLAIN)
+        m.block(hx, 0.20, hz, 0.06, 0.05)
+    }
+}
+
+/// The silver box.
+priv fn acid_body(s: Spec) -> Mesh {
+    let m = Mesh.new()
+    let shell = paint(0xa6aab1, 0.36, 0.55, PLAIN)
+    m.ink = shell
+    m.slab(s.hx, s.hz, 0.30, [v2(0.12, 0.14), v2(0.02, 0.20), v2(0.0, 0.30), v2(0.0, s.h - 0.14), v2(0.04, s.h - 0.05), v2(0.14, s.h)])
+    // A dark waistline, as if two half-shells met.
+    m.ink = dark()
+    m.placed(shift(0.0, s.h * 0.44, 0.0)) { mut m => m.slab(s.hx + 0.012, s.hz + 0.012, 0.30, [v2(0.0, 0.0), v2(0.0, 0.10)]) }
+    m.lid_of(s, 0.14, 0.20, paint(0xaaaeb5, 0.40, 0.45, PLAIN))
+    let wide = s.holes.len() == 6
+    let n: u32 = if wide { 6 } else { 5 }
+    for i in 0..n {
+        let x = if wide { -0.9 + i.to_f32() * 1.24 } else { (i.to_f32() - 2.0) * 1.32 }
+        m.placed(shift(x, s.h, if wide { -3.12 } else { -1.12 })) { mut m => m.dial(0.36, -2.2 + (i * 7 % 5).to_f32() * 1.0, if i == n - 1 { 0xd8342c } else { 0x2a2b2e }) }
+    }
+    m.feet(s.hx - 1.0, s.hz - 1.0)
+    m.screws(s.hx - 0.42, s.h, s.hz - 0.42)
+    // Plastic keys along the front face.
+    for i in 0u32..(if wide { 9u32 } else { 5 }) {
+        m.placed(shift((i.to_f32() - (if wide { 4.0f32 } else { 2.0 })) * 1.28, 1.52, s.hz - 0.02).mul(math.Transform.from_rotation_x(std.f32.PI * 0.5))) { mut m =>
+            m.key(0.0, 0.0, 0.0, 0.42, 0.22, if i == 0 { 0xd8342c } else { 0xe9e7e0 })
+        }
+    }
+    move m
+}
+
+/// The enamelled disc.
+priv fn dub_body(s: Spec) -> Mesh {
+    let m = Mesh.new()
+    let r = s.hx
+    m.ink = paint(0x174a35, 0.22, 0.0, PLAIN)
+    m.lathe([v2(r - 0.5, 0.12), v2(r - 0.16, 0.18), v2(r - 0.04, 0.34), v2(r, 0.60), v2(r, s.h - 0.50), v2(r - 0.05, s.h - 0.26)], 112)
+    m.ink = brass()
+    m.lathe([v2(r - 0.05, s.h - 0.26), v2(r + 0.02, s.h - 0.20), v2(r + 0.02, s.h - 0.06), v2(r - 0.05, s.h + 0.03), v2(r - 0.20, s.h + 0.05), v2(r - 0.30, s.h + 0.02), v2(r - 0.30, s.h - 0.02)], 112)
+    m.lid_of(s, 0.29, r - 0.29, paint(0x1a5a40, 0.24, 0.0, PLAIN))
+    for k in 0u32..8 {
+        let (sn, cs) = std.f32.sin_cos((k.to_f32() + 0.5) / 8.0 * motion.TAU)
+        m.placed(shift(cs * (r - 0.62), s.h, sn * (r - 0.62))) { mut m =>
+            m.ink = brass()
+            m.lathe([v2(0.15, 0.0), v2(0.15, 0.05), v2(0.10, 0.10), v2(0.0, 0.12)], 20)
+        }
+    }
+    // Ribs around its waist and rubber feet beneath.
+    m.ink = brass()
+    for y in [0.86f32, 1.10] { m.lathe([v2(r, y), v2(r + 0.045, y + 0.03), v2(r + 0.045, y + 0.07), v2(r, y + 0.10)], 112) }
+    m.feet(r * 0.55, r * 0.55)
+    move m
+}
+
+/// The pocket console.
+priv fn chip_body(s: Spec) -> Mesh {
+    let m = Mesh.new()
+    m.ink = paint(0xc9c6bb, 0.48, 0.0, PLAIN)
+    m.slab(s.hx, s.hz, 0.70, [v2(0.26, 0.10), v2(0.08, 0.20), v2(0.0, 0.42), v2(0.0, s.h - 0.42), v2(0.06, s.h - 0.18), v2(0.18, s.h - 0.05), v2(0.34, s.h)])
+    m.ink = paint(0x9a978d, 0.6, 0.0, PLAIN)
+    m.placed(shift(0.0, s.h * 0.46, 0.0)) { mut m => m.slab(s.hx + 0.01, s.hz + 0.01, 0.70, [v2(0.0, 0.0), v2(0.0, 0.05)]) }
+    m.lid_of(s, 0.34, 0.42, paint(0xd2cfc4, 0.50, 0.0, PLAIN))
+    let wide = s.holes.len() == 6
+    let (sx, sz, hx) = if wide { (-4.15f32, -1.55f32, 1.72f32) } else { (-1.10f32, -1.60f32, 2.05f32) }
+    m.placed(shift(sx, s.h, sz)) { mut m =>
+        // Bezel, then the screen sunk into it.
+        m.ink = paint(0x45475a, 0.38, 0.0, PLAIN)
+        m.slab(hx + 0.32, 1.42, 0.26, [v2(0.0, 0.0), v2(0.0, 0.06), v2(0.04, 0.10)])
+        m.ink = paint(0x7f9a32, 0.16, 0.0, LCD)
+        m.ink.r = hx
+        m.placed(shift(0.0, 0.10, 0.0)) { mut m => m.slab(hx, 1.12, 0.05, [v2(0.0, 0.0), v2(0.0, 0.006)]) }
+    }
+    if wide {
+        m.placed(shift(-4.15, s.h, 1.75)) { mut m =>
+            m.ink = paint(0xb3b0a5, 0.55, 0.0, PLAIN)
+            m.lathe([v2(1.22, 0.0), v2(1.20, 0.02), v2(0.0, 0.02)], 48)
+            m.ink = dark()
+            m.block(0.98, 0.26, 0.32, 0.08, 0.06)
+            m.block(0.32, 0.26, 0.98, 0.08, 0.06)
+            m.ink = paint(0x2c2d31, 0.5, 0.0, PLAIN)
+            m.placed(shift(0.0, 0.255, 0.0)) { mut m => m.lathe([v2(0.22, 0.0), v2(0.18, 0.015), v2(0.0, 0.005)], 24) }
+        }
+        for x in [-5.0f32, -3.5] { m.placed(shift(x, s.h, 3.42).mul(math.Transform.from_rotation_y(0.42))) { mut m => m.key(0.0, 0.0, 0.0, 0.42, 0.13, 0x6d6e78) } }
+    } else {
+        for k in 0u32..2 {
+            m.placed(shift(2.30 + 0.78 * k.to_f32(), s.h, -0.98 - 1.05 * k.to_f32())) { mut m =>
+                m.ink = paint(0xb3b0a5, 0.55, 0.0, PLAIN)
+                m.lathe([v2(0.56, 0.0), v2(0.55, 0.02), v2(0.0, 0.02)], 40)
+                m.ink = paint(0x9b2f6b, 0.28, 0.0, PLAIN)
+                m.lathe([v2(0.44, 0.02), v2(0.44, 0.18), v2(0.38, 0.25), v2(0.22, 0.27), v2(0.0, 0.265)], 40)
+            }
+        }
+    }
+    // Speaker slits near the front corner, a cartridge at the back.
+    m.ink = paint(0x2b2b2d, 0.8, 0.0, PLAIN)
+    for k in 0u32..4 { m.placed(shift(s.hx - 1.5 + 0.24 * k.to_f32(), s.h * 0.62, s.hz - 0.02).mul(math.Transform.from_rotation_z(0.35))) { mut m => m.block(0.05, 0.5, 0.03, 0.02, 0.005) } }
+    m.ink = paint(0x4a4b52, 0.5, 0.0, PLAIN)
+    m.placed(shift(0.0, 0.62, -s.hz - 0.10)) { mut m => m.block(1.9, 1.05, 0.42, 0.08, 0.06) }
+    m.feet(s.hx - 1.1, s.hz - 1.1)
+    move m
+}
+
+/// The site-proof one: rubber corners, grab bars, bolts.
+priv fn break_body(s: Spec) -> Mesh {
+    let m = Mesh.new()
+    m.ink = paint(0xe8ab12, 0.42, 0.0, PLAIN)
+    m.slab(s.hx - 0.12, s.hz - 0.12, 0.34, [v2(0.10, 0.18), v2(0.0, 0.30), v2(0.0, s.h - 0.26), v2(0.06, s.h - 0.10), v2(0.20, s.h)])
+    m.lid_of(s, 0.32, 0.20, paint(0xecb21a, 0.46, 0.0, PLAIN))
+    m.ink = paint(0x1b1b1c, 0.72, 0.0, PLAIN)
+    for sx in [-1.0f32, 1.0] {
+        for sz in [-1.0f32, 1.0] {
+            m.placed(shift(sx * (s.hx - 0.42), 0.04, sz * (s.hz - 0.42))) { mut m =>
+                m.slab(0.56, 0.56, 0.24, [v2(0.10, 0.0), v2(0.0, 0.12), v2(0.0, s.h + 0.02), v2(0.10, s.h + 0.12)])
+            }
+        }
+        m.placed(shift(sx * (s.hx + 0.02), 1.15, 0.0)) { mut m =>
+            for y in [0.0f32, 0.42] { m.placed(shift(0.0, y - 0.35, 0.0)) { mut m => m.block(0.10, 0.18, 2.4, 0.06, 0.04) } }
+        }
+    }
+    m.ink = chrome()
+    for sz in [-1.0f32, 1.0] {
+        let bar: Vec<math.Vec3> = []
+        for i in 0u32..=24 {
+            let t = i.to_f32() / 24.0 * std.f32.PI
+            // Flat across, turned down at both ends.
+            let c = std.f32.cos(t)
+            let k = std.f32.signum(c) * std.f32.pow(c.abs(), 0.35)
+            bar.push(v3(-2.7 * k, 1.30, sz * (s.hz - 0.16 + 0.50 * std.f32.pow(std.f32.sin(t), 0.35))))
+        }
+        m.tube(bar, 0.13, 1.0, 16)
+    }
+    for x in [-5.6f32, 5.6] { m.placed(shift(x, s.h, -0.9)) { mut m => m.screw(0.24, 0.5) } }
+    m.feet(s.hx - 1.6, s.hz - 1.4)
+    move m
+}
+
+pub fn device_body(s: Spec) -> Mesh {
+    match s.model { 1 => acid_body(s), 2 => dub_body(s), 3 => chip_body(s), 4 => break_body(s), _ => box_body() }
+}

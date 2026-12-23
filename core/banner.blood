@@ -1,0 +1,127 @@
+/// What floats up after a won round: a dark panel with the next device turning slowly inside it.
+/// The page owns the buttons and says where they are; the panel and the device are part of the scene,
+/// so the device can leave it and fly to the table.
+namespace patchbay
+
+pub struct Banner {
+    /// Panel centre and half size, then the middle and half height of the device's space, in clip units;
+    /// `round` is the corner radius over half the screen's height.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub hw: f32 = 0.0
+    pub hh: f32 = 0.0
+    pub sy: f32 = 0.0
+    pub sh: f32 = 0.0
+    pub round: f32 = 0.0
+    pub open: motion.Value
+    /// How far the device has turned from its idle spin to face the pointer.
+    pub gaze: motion.Value
+    lean_x: motion.Value
+    lean_y: motion.Value
+    /// The device on show; `CLIMAX` stands for a plug that changes colour.
+    pub show: u64 = 1
+    spin: f32 = 0.0
+    pub t: f32 = 0.0
+}
+
+pub const CLIMAX: u64 = 4
+priv const APPEAR: motion.Spring = motion.Spring { duration: 0.46, bounce: 0.22 }
+priv const TURN: motion.Spring = motion.Spring { duration: 0.42, bounce: 0.12 }
+/// Seconds from leaving the panel to touching down.
+pub const FLIGHT: f32 = 0.46
+priv const FLY: motion.Spring = motion.Spring { duration: 0.52, bounce: 0.10 }
+
+pub fn Banner.new() -> Banner {
+    let o = motion.rest(0.0)
+    Banner { open: o, gaze: o, lean_x: o, lean_y: o }
+}
+
+/// The device drawn in front of everything: on show, or on its way out.
+pub fn Game.star(g: Game) -> Option<u64> {
+    if g.mode != RACK { return .None }
+    for i in 1u64..g.units.len() { if g.units[i].out && g.units[i].on.x < 0.999 { return .Some(i) } }
+    if g.banner.open.x > 0.004 && !(g.banner.show < CLIMAX && g.units[g.banner.show].out) { .Some(g.banner.show) } else { .None }
+}
+
+pub fn Game.star_plug(g: Game) -> u64 { (g.banner.t / 1.2).to_u64() % CABLES }
+
+/// Where the shown thing floats, how it is turned, and its size.
+pub fn Game.star_pose(g: Game) -> (math.Vec3, math.Quat, f32) {
+    let b = g.banner
+    let far: f32 = 24.0
+    let tall = far * std.f32.tan(FOV * 0.5)
+    // Taken from the camera as it is now, so the panel's contents never drift from the panel.
+    let (eye, look) = eye_at(g.dist - g.kick.x, g.look_x.x, g.pitch + g.look_y.x)
+    let ahead = look.sub(eye).normalize_or_zero()
+    let side = ahead.cross(math.Vec3.Y).normalize_or_zero()
+    let up = side.cross(ahead)
+    let bob = if g.calm { 0.0 } else { 0.045 * std.f32.sin(b.t * 1.7) }
+    let p = eye.add(ahead.scale(far)).add(side.scale(b.x * tall * g.aspect)).add(up.scale((b.sy + b.sh * bob) * tall))
+    let pitch = g.pitch + g.look_y.x
+    let k = std.f32.clamp(b.gaze.x, 0.0, 1.0)
+    let going = b.show < CLIMAX && g.units[b.show].out
+    let grow = if going { 1.0 } else { std.f32.max(b.open.x, 0.001) } * (1.0 + 0.07 * b.gaze.x)
+    if b.show >= CLIMAX {
+        let pop = 1.0 - 0.10 * std.f32.exp(-9.0 * std.f32.fract(b.t / 1.2))
+        let size = b.sh * tall / 3.0 * grow * pop
+        let q = math.Quat.from_rotation_x(-pitch).mul(math.Quat.from_rotation_x(0.35 - b.lean_y.x * 0.6 * k)).mul(math.Quat.from_rotation_z(-0.72 - b.lean_x.x * 0.4 * k)).mul(math.Quat.from_rotation_y(b.spin))
+        return (p.sub(q.mul_vec3(math.Vec3.new(0.0, 2.9 * size, 0.0))), q, size)
+    }
+    let s = g.units[b.show].spec
+    let size = b.sh * tall / (std.f32.max(s.hx, s.hz) * 1.24) * grow
+    let face = math.Quat.from_rotation_x(std.f32.PI * 0.5 - pitch)
+    let idle = face.mul(math.Quat.from_rotation_x(-0.62 + 0.22 * std.f32.sin(b.t * 0.83))).mul(math.Quat.from_rotation_z(0.16 * std.f32.sin(b.t * 0.61))).mul(math.Quat.from_rotation_y(b.spin))
+    let meet = face.mul(math.Quat.from_rotation_x(-0.22 - 0.55 * b.lean_y.x)).mul(math.Quat.from_rotation_z(-0.60 * b.lean_x.x))
+    let q = idle.slerp(meet, k)
+    (p.sub(q.mul_vec3(math.Vec3.new(0.0, s.h * 0.5 * size, 0.0))), q, size)
+}
+
+pub fn Game.star_frame(g: Game, i: u64) -> math.Transform {
+    let (p, q, size) = g.star_pose()
+    if i >= CLIMAX { return math.Transform.from_scale_rotation_translation(math.Vec3.splat(size), q, p) }
+    let u = g.units[i]
+    let k = std.f32.clamp(u.on.x, 0.0, 1.04)
+    let t = std.f32.clamp(k, 0.0, 1.0)
+    let home = math.Vec3.new(u.x.x, u.drop.x, u.z.x).add(math.Vec3.new(0.0, 10.0 * t * (1.0 - t), 0.0))
+    math.Transform.from_scale_rotation_translation(math.Vec3.splat(std.f32.lerp(size, 1.0, t)), q.slerp(math.Quat.IDENTITY, t), p.lerp(home, k))
+}
+
+/// The page's word on where the panel is; no size means it is gone.
+pub fn Game.place_banner(mut g: Game, x: f32, y: f32, hw: f32, hh: f32, sy: f32, sh: f32, round: f32) {
+    if hw <= 0.0 { return }
+    g.banner.x = x
+    g.banner.y = y
+    g.banner.hw = hw
+    g.banner.hh = hh
+    g.banner.sy = sy
+    g.banner.sh = sh
+    g.banner.round = round
+}
+
+pub fn Game.banner_move(mut g: Game, dt: f32) {
+    // A moment to enjoy the lamps first.
+    let up = g.won && g.won_t > 0.9 && !g.dealing && !g.free && (g.arriving is .None) && g.banner.hw > 0.0
+    if up && g.banner.open.to < 0.5 {
+        g.banner.show = if g.stage < 3 { g.stage.to_u64() + 1 } else { CLIMAX }
+        g.banner.spin = -0.45
+        g.banner.t = 0.0
+        g.banner.gaze = motion.rest(0.0)
+    }
+    motion.retarget(mut g.banner.open, if up { 1.0 } else { 0.0 })
+    motion.advance(mut g.banner.open, if up { APPEAR } else { SETTLE_IN }, dt, 0.002)
+    if g.star() is .None { return }
+    g.banner.t += dt
+    let dx = g.mx - g.banner.x
+    let inside = up && !g.touch && dx.abs() < g.banner.hw && g.my > g.banner.y - g.banner.hh && g.my < std.f32.max(g.banner.y + g.banner.hh, g.banner.sy + g.banner.sh)
+    // It keeps the last look while it leaves.
+    if up || !(g.arriving is .Some(_)) { motion.retarget(mut g.banner.gaze, if inside { 1.0 } else { 0.0 }) }
+    if inside {
+        motion.retarget(mut g.banner.lean_x, std.f32.clamp(dx / g.banner.hw, -1.0, 1.0))
+        motion.retarget(mut g.banner.lean_y, std.f32.clamp((g.my - g.banner.sy) / g.banner.hh, -1.0, 1.0))
+    }
+    motion.advance(mut g.banner.gaze, TURN, dt, 0.0)
+    motion.advance(mut g.banner.lean_x, TURN, dt, 0.0)
+    motion.advance(mut g.banner.lean_y, TURN, dt, 0.0)
+    // Once it faces the pointer the idle turn starts afresh from there.
+    if g.banner.gaze.x > 0.97 { g.banner.spin = 0.0 } else if !g.calm { g.banner.spin += dt * 0.62 * (1.0 - std.f32.clamp(g.banner.gaze.x, 0.0, 1.0)) }
+}

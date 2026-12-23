@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- The first address, still linked from older posts, hands over to the current one. -->
+<!--live--><!-- The first address, still linked from older posts, hands over to the current one. -->
 <script>if (location.hostname === "blood-patch-six.tino-works.workers.dev") location.replace("https://patch-six.tino.works" + location.pathname + location.search + location.hash);</script>
-<link rel="canonical" href="https://patch-six.tino.works/">
+<link rel="canonical" href="https://patch-six.tino.works/"><!--/live-->
 <title>Patch Six</title>
-<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+<!--live--><link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" href="icon.png" type="image/png" sizes="192x192">
-<link rel="apple-touch-icon" href="apple-touch-icon.png">
-<meta name="claude:search" content="Browser 3D mini-game: plug six colour-coded cables into a patch box, with rope physics and a loop that builds as you connect">
+<link rel="apple-touch-icon" href="apple-touch-icon.png"><!--/live-->
+<meta name="claude:search" content="Browser 3D cable game with sound: plug six coloured cables into matching holes to build a loop. Each round adds a music device, until any cable fits any hole">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
   :root { color-scheme: dark; }
@@ -46,11 +46,30 @@
   #again:hover { background: #fff; }
   #load { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; background: #17110d; }
   @keyframes rise { from { opacity: 0; transform: translate(-50%, 16px); } }
-  @media (max-width: 560px) { .bar { flex-wrap: wrap; } #hint { order: -1; flex-basis: 100%; min-height: 1.4em; } #done { bottom: 112px; } }
-  @media (prefers-reduced-motion: reduce) { #done { animation: none; } }
+  /* The rack's panel itself is part of the 3D scene; the page only lays it out. Its device stands out over the top edge. */
+  #stage { display: none; }
+  [data-mode="1"] #done { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 8px 6px; padding: 10px; bottom: 18px;
+    background: none; animation: fade .3s 1.05s backwards; }
+  [data-mode="1"] #time { display: none; }
+  [data-mode="1"] #stage { display: block; grid-column: 1 / -1; --tall: clamp(150px, 25vh, 200px); height: var(--tall); margin-top: calc(var(--tall) * -.52); cursor: pointer; }
+  #skip { background: none; }
+  #skip:hover { background: rgb(243 235 223 / .13); }
+  #skip[hidden] + #again { grid-column: 1 / -1; }
+  @keyframes fade { from { opacity: 0; } }
+  /* With a hand of devices along the bottom, everything else moves up. */
+  [data-mode="2"] .bar { top: 0; bottom: auto; align-items: flex-start; background: linear-gradient(rgb(14 9 6 / .72), transparent); padding: 0 0 26px; }
+  [data-mode="2"] #count { position: fixed; top: calc(max(12px, env(safe-area-inset-top)) + 40px); left: max(12px, env(safe-area-inset-left)); padding-left: 2px; }
+  [data-mode="2"] #hint { padding: calc(max(12px, env(safe-area-inset-top)) + 5px) 150px 0; }
+  [data-mode="2"] #sound { position: fixed; top: calc(max(12px, env(safe-area-inset-top)) + 40px); right: max(12px, env(safe-area-inset-right)); }
+  [data-mode="2"] #done { bottom: auto; top: 92px; }
+  @media (max-width: 720px) { [data-mode="2"] #hint { padding: calc(max(12px, env(safe-area-inset-top)) + 40px) 64px 0; min-height: 2.8em; }
+    [data-mode="2"] #count { top: calc(max(12px, env(safe-area-inset-top)) + 6px); left: 50%; transform: translateX(-50%); font-size: 13px; } [data-mode="2"] #done { top: 130px; } }
+  @media (max-width: 560px) { .bar { flex-wrap: wrap; } #hint { order: -1; flex-basis: 100%; min-height: 1.4em; } #done { bottom: 112px; } [data-mode="1"] #done { bottom: 84px; } }
+  @media (max-width: 380px) { [data-mode="1"] #done button { font-size: 14px; padding: 0 10px; } }
+  @media (prefers-reduced-motion: reduce) { #done, [data-mode="1"] #done { animation: none; } }
 </style>
 </head>
-<body>
+<body data-mode="/*MODE*/">
 <canvas id="view" aria-label="A desk with a mixer board, six coloured cables and a box with six colour-coded holes"></canvas>
 <div class="bar">
   <span id="count">0 of 6 connected</span>
@@ -69,7 +88,7 @@
   <div id="more" hidden><p id="detail"></p><p id="audio"></p><button id="test" type="button">Play test sound</button> <span id="tested"></span></div>
 </div>
 <a id="author" href="https://tino.works" target="_blank" rel="noopener" title="tino.works"><img src="/*AUTHOR*/" alt="" draggable="false">Author</a>
-<div id="done" hidden><span id="time"></span><button id="again" type="button">Play again</button></div>
+<div id="done" hidden><div id="stage" aria-hidden="true"></div><span id="time"></span><button id="skip" type="button" hidden>Skip to free patching</button><button id="again" type="button">Play again</button></div>
 <div id="load">Setting up the desk…</div>
 <script type="module">
 /*SCRIPT*/

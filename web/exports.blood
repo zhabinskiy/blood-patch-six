@@ -15,9 +15,13 @@ struct World {
     stale: bool
 }
 
+priv fn or_none(x: Option<u64>) -> i32 { if x is .Some(i) { i.to_i32() } else { -1 } }
+
 @export("pb_open")
-pub fn open(seed: u32, calm: u32) -> u64 needs { Gl } {
-    let w = World { game: patchbay.Game.new(seed, calm != 0), view: View.new(), ready: false, playing: Vec.filled(patchbay.CABLES, false), set: [], live: true, drawn: [], now: [], stale: true }
+pub fn open(seed: u32, calm: u32, mode: u32) -> u64 needs { Gl } {
+    let game = patchbay.Game.in_mode(seed, calm != 0, mode)
+    let view = View.new(game)
+    let w = World { game: move game, view: move view, ready: false, playing: Vec.filled(patchbay.parts_of(mode), false), set: [], live: true, drawn: [], now: [], stale: true }
     std.hot.box_new<World>(move w)
 }
 
@@ -25,8 +29,9 @@ pub fn open(seed: u32, calm: u32) -> u64 needs { Gl } {
 @export("pb_bake")
 pub fn bake(h: u64, piece: u32) -> u32 needs { Gl } {
     let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
-    w.view.bake(piece)
-    let left: u32 = 2 - std.num.min(piece, 2)
+    w.view.bake(w.game, piece)
+    let last: u32 = if w.game.mode == patchbay.CLASSIC { 2 } else { 3 }
+    let left: u32 = last - std.num.min(piece, last)
     w.ready = left == 0
     std.hot.box_put<World>(h, move w)
     left
@@ -45,6 +50,7 @@ pub fn resize(h: u64, width: u32, height: u32, screen_w: u32, screen_h: u32) nee
 @export("pb_pointer")
 pub fn pointer(h: u64, kind: u32, x: f32, y: f32, reach: f32) {
     let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.game.touch = reach > 0.5
     match kind {
         0 => w.game.point(x, y)
         1 => w.game.press(x, y, reach)
@@ -68,8 +74,8 @@ pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
     w.game.update(dt)
     for c in w.game.cues { Page.sfx(c.sfx, c.gain, c.pan, c.rate) }
     w.game.cues.clear()
-    for i in 0u64..patchbay.CABLES {
-        let on = w.game.leads[i].mode is .Seated
+    for i in 0u64..w.playing.len() {
+        let on = w.game.sounding(i)
         if on != w.playing[i] {
             w.playing[i] = on
             Page.layer(i.to_u32(), if on { 1.0 } else { 0.0 })
@@ -95,7 +101,8 @@ pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
     let focus: i32 = -1
     if w.game.hover is .Some(i) { focus = i.to_i32() }
     if w.game.held is .Some(i) { focus = i.to_i32() }
-    let cursor: u32 = if w.game.held is .Some(_) || w.game.turning is .Some(_) { 2 } else if w.game.hover is .Some(_) || dial is .Some(_) { 1 } else { 0 }
+    Page.table(w.game.stage, if w.game.free { 1 } else { 0 }, or_none(w.game.blend), w.game.on.to_u32(), or_none(if w.game.swap is .Some(_) { w.game.swap } else { w.game.card }), or_none(w.game.arriving))
+    let cursor: u32 = if w.game.card is .Some(_) { 3 } else if w.game.held is .Some(_) || w.game.turning is .Some(_) { 2 } else if w.game.hover is .Some(_) || dial is .Some(_) { 1 } else { 0 }
     Page.status(w.game.seated().to_u32(), if w.game.won && !w.game.dealing { 1 } else { 0 }, w.game.clock, w.game.round, focus, cursor)
     let drew: u32 = 0
     if draw != 0 && w.ready {
@@ -121,23 +128,40 @@ pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
     drew
 }
 
-/// Clip-space spot of a plug's grip (`kind` 0), of the hole that wants it (1) or of a control on the board (2), for play-tests.
+/// Clip-space spot of a plug's grip (`kind` 0), of the hole that wants it (1), of a control on the board (2), of hole `i` (3) or of device `i` (4), for play-tests.
 @export("pb_probe")
 pub fn probe(h: u64, kind: u32, i: u32, axis: u32) -> f32 {
     let .Some(w) = std.hot.try_box_take<World>(h) else { return 0.0 }
     let l = w.game.leads[(i % 6).to_u64()]
     let slot = w.game.order.find_index({ c => c == i.to_u64() }) ?? 0
-    let p = if kind == 2 { patchbay.dial_seat(i.to_u64()).transform_point3(math.Vec3.new(0.0, if i < 9 { 0.6 } else { 0.3 }, 0.0)) } else if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
+    let p = if kind == 2 { patchbay.dial_seat(i.to_u64()).transform_point3(math.Vec3.new(0.0, if i < 9 { 0.6 } else { 0.3 }, 0.0)) } else if kind == 3 { w.game.mouth(i.to_u64()) } else if kind == 4 { w.game.unit_frame(i.to_u64()).transform_point3(math.Vec3.new(0.0, 1.0, 0.0)) } else if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
     let s = w.game.project(p)
     std.hot.box_put<World>(h, move w)
     if axis == 0 { s.x } else { s.y }
 }
 
-/// Renders one sound in the audio worker: effects, music layers, the room, the distortion curve.
+/// Where the page has laid out the banner, in clip units: centre, half size, then the device's space.
+@export("pb_banner")
+pub fn banner(h: u64, x: f32, y: f32, hw: f32, hh: f32, sy: f32, sh: f32, round: f32) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.game.place_banner(x, y, hw, hh, sy, sh, round)
+    std.hot.box_put<World>(h, move w)
+}
+
+@export("pb_unlock")
+pub fn unlock(h: u64) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.game.unlock()
+    std.hot.box_put<World>(h, move w)
+}
+
+@export("pb_parts")
+pub fn parts(mode: u32) -> u32 { patchbay.parts_of(mode).to_u32() }
+
+/// Renders one sound in an audio worker: effects, the room, the distortion curve, the mode's music.
 @export("pb_sound")
-pub fn sound(slot: u32) needs { Page } {
+pub fn sound(mode: u32, slot: u32) needs { Page } {
     let first = patchbay.SFX_COUNT
-    let room = first + patchbay.LAYERS
-    let pcm = if slot < first { patchbay.effect(slot) } else if slot < room { patchbay.layer(slot - first) } else if slot == room { patchbay.room() } else { patchbay.drive_curve() }
+    let pcm = if slot < first { patchbay.effect(slot) } else if slot == first { patchbay.room() } else if slot == first + 1 { patchbay.drive_curve() } else { patchbay.part(mode, (slot - first - 2).to_u64()) }
     Page.pcm(slot, pcm)
 }

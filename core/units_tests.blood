@@ -1,0 +1,203 @@
+namespace patchbay
+
+priv fn pass_time(mut g: Game, seconds: f32) { for k in 0u32..(seconds * 60.0).to_u32() { g.update(1.0 / 60.0) } }
+priv fn tap(mut g: Game, p: math.Vec3) {
+    let s = g.project(p)
+    g.press(s.x, s.y, 0.2)
+    g.lift()
+}
+/// Carries cable `i` to hole `s` by two clicks.
+priv fn put(mut g: Game, i: u64, s: u64) {
+    tap(mut g, g.leads[i].tip.add(g.leads[i].up.scale(3.6)))
+    let q = g.project(g.mouth(s))
+    g.point(q.x, q.y)
+    pass_time(mut g, 0.7)
+    tap(mut g, g.mouth(s))
+    pass_time(mut g, 0.6)
+}
+priv fn solve(mut g: Game) {
+    for i in 0u64..CABLES { put(mut g, i, g.order.find_index({ c => c == i }) ?? 0) }
+}
+
+test "the rack grows a device a round, then opens up and finds blends" {
+    let g = Game.in_mode(5, false, RACK)
+    for round in 0u64..4 {
+        assert g.stage.to_u64() == round
+        for u in 0u64..4 { assert g.units[u].live == (u <= round) }
+        // Every colour once, and every hole of the newest device in use.
+        for c in 0u64..CABLES { assert (g.order.find_index({ x => x == c }) ?? 99) < 14 }
+        let u = g.units[round]
+        for k in 0u64..u.spec.holes.len() { assert g.order[u.first + k] < CABLES }
+        solve(mut g)
+        assert g.won
+        g.next()
+        pass_time(mut g, 4.5)
+        for l in g.leads { assert (l.mode is .Loose) || g.free }
+    }
+    assert g.free && !g.won
+    g.clear_holes()
+    pass_time(mut g, 3.0)
+    put(mut g, 0, 6)
+    put(mut g, 1, 8)
+    assert g.leads[0].mode is .Seated
+    assert g.leads[1].mode is .Seated
+    assert (g.blend ?? 99) == 3
+    assert g.found[3]
+    assert g.sounding(6) && g.sounding(8) && g.sounding(17) && !g.sounding(0)
+    put(mut g, 2, 0)
+    assert g.blend is .None
+}
+
+test "skipping ahead brings every device at once, with every hole open" {
+    let g = Game.in_mode(9, false, RACK)
+    pass_time(mut g, 0.5)
+    g.unlock()
+    pass_time(mut g, 3.0)
+    for u in g.units { assert u.live && (u.drop.x.abs() < 0.05) }
+    for s in 0u64..14 {
+        let i = s % CABLES
+        put(mut g, i, s)
+        assert (g.leads[i].mode is .Seated) && g.leads[i].slot == s
+    }
+}
+
+test "a card played swaps the device and keeps the plugs" {
+    let g = Game.in_mode(3, false, HAND)
+    put(mut g, 2, g.order.find_index({ c => c == 2 }) ?? 0)
+    put(mut g, 4, g.order.find_index({ c => c == 4 }) ?? 0)
+    assert g.seated() == 2 && g.sounding(2) && g.sounding(4)
+    for card in [3u64, 1, 4, 2, 0, 3] {
+        let q = g.project(g.unit_frame(card).transform_point3(math.Vec3.new(0.0, 1.0, 0.0)))
+        g.point(q.x, q.y)
+        pass_time(mut g, 0.4)
+        assert (g.card ?? 99) == card
+        let low = g.unit_frame(card).translation.y
+        g.press(q.x, q.y, 0.2)
+        g.lift()
+        pass_time(mut g, 0.3)
+        assert g.seated() == 0
+        pass_time(mut g, 1.4)
+        assert g.on == card && g.seated() == 2 && g.units[card].live
+        assert g.sounding(card * 6 + 2) && !g.sounding(((card + 1) % 5) * 6 + 2)
+        assert g.unit_frame(card).translation.y.abs() < 0.05
+        for i in [2u64, 4] { assert g.leads[i].tip.distance(g.mouth(g.leads[i].slot)) < 3.2 }
+    }
+    // No two cards share a place.
+    let seats: f32 = 0.0
+    for i in 0u64..5 { if i != g.on { seats += std.f32.pow(4.0, g.units[i].seat.x) } }
+    assert (seats - 85.0).abs() < 0.01
+}
+
+test "holes, tags and lamps fit on every lid, clear of one another" {
+    for six in [true, false] {
+        for m in 0u64..5 {
+            let s = spec_of(m, six)
+            for a in 0u64..s.holes.len() {
+                let c = s.holes[a]
+                let tag = c.y + 1.89
+                if s.round { assert c.length() + 0.96 < s.hx - 0.3 && math.Vec2.new(c.x.abs() + 0.92, tag).length() < s.hx - 0.3 }
+                else { assert c.x.abs() + 0.96 < s.hx - 0.2 && tag < s.hz - 0.2 }
+                for b in 0u64..a {
+                    let d = s.holes[b].sub(c)
+                    assert d.length() > 1.98
+                    // A tag never slides under a neighbour's ring.
+                    assert !(d.x.abs() < 1.7 && d.y.abs() > 0.1 && d.y.abs() < 2.80)
+                }
+            }
+        }
+    }
+}
+
+test "every part is a loop of the right length, level and with no silence for a voice" {
+    for (mode, k) in [(RACK, 6u64), (RACK, 9), (RACK, 12), (RACK, 17), (HAND, 6), (HAND, 13), (HAND, 23), (HAND, 24)] {
+        let s = part(mode, k)
+        let bpm: f64 = if mode == RACK { 92.0 } else { spec_of(k / CABLES, true).bpm.to_f64() }
+        let want = 16.0 * 60.0 / bpm * 48000.0 * 2.0
+        assert (s.len().to_f64() - want).abs() < 8.0
+        let top: f32 = 0.0
+        for x in s { top = std.f32.max(top, x.abs()) }
+        assert top > 0.08 && top < 0.95
+    }
+}
+
+test "the renderer's list of visible things covers every mode" {
+    for mode in [CLASSIC, RACK, HAND] {
+        let g = Game.in_mode(5, false, mode)
+        g.resize(1.6)
+        g.update(1.0 / 60.0)
+        let v: Vec<f32> = []
+        g.visible(mut v)
+        for x in v { assert std.f32.is_finite(x) }
+        for k in 0u64..parts_of(mode) { assert !g.sounding(k) }
+    }
+}
+
+test "plugs can be picked up on the narrowest screens" {
+    for mode in [CLASSIC, RACK, HAND] {
+        for aspect in [0.40f32, 0.46, 0.56, 2.2] {
+            let g = Game.in_mode(5, false, mode)
+            g.resize(aspect)
+            pass_time(mut g, 0.3)
+            for i in 0u64..CABLES {
+                tap(mut g, g.leads[i].tip.add(g.leads[i].up.scale(3.6)))
+                assert g.held is .Some(_)
+                g.cancel()
+                pass_time(mut g, 0.8)
+            }
+        }
+    }
+}
+
+test "the banner shows the next device, which turns to the pointer and flies to its place" {
+    let g = Game.in_mode(5, false, RACK)
+    g.resize(1.6)
+    g.place_banner(0.0, -0.6, 0.25, 0.35, -0.5, 0.22, 0.03)
+    for round in 0u64..3 {
+        solve(mut g)
+        assert g.star() is .None
+        g.point(0.9, 0.9)
+        pass_time(mut g, 2.5)
+        assert (g.star() ?? 99) == round + 1
+        assert g.banner.open.x > 0.9 && g.banner.gaze.x < 0.05
+        // It sits where the page said, whichever way the camera has drifted.
+        let at = g.project(g.star_frame(round + 1).transform_point3(math.Vec3.new(0.0, g.units[round + 1].spec.h * 0.5, 0.0)))
+        assert at.x.abs() < 0.03 && (at.y + 0.5).abs() < 0.04
+        g.point(0.1, -0.5)
+        pass_time(mut g, 1.0)
+        assert g.banner.gaze.x > 0.95
+        g.next()
+        pass_time(mut g, 0.2)
+        assert !g.units[round + 1].live
+        pass_time(mut g, 0.8)
+        assert g.units[round + 1].live && g.star() is .None
+        pass_time(mut g, 4.0)
+        assert g.stage.to_u64() == round + 1 && g.unit_frame(round + 1).translation.y.abs() < 0.05
+    }
+    solve(mut g)
+    pass_time(mut g, 2.5)
+    assert (g.star() ?? 99) == CLIMAX
+    g.next()
+    pass_time(mut g, 1.5)
+    assert g.free && g.star() is .None
+}
+
+test "skipping from the banner lets the device on show fly out while the rest fall" {
+    for skip_at in 0u64..3 {
+        let g = Game.in_mode(11, false, RACK)
+        g.resize(1.6)
+        g.place_banner(0.0, -0.6, 0.25, 0.35, -0.5, 0.22, 0.03)
+        for round in 0u64..skip_at {
+            solve(mut g)
+            pass_time(mut g, 2.5)
+            g.next()
+            pass_time(mut g, 5.0)
+        }
+        solve(mut g)
+        pass_time(mut g, 2.5)
+        g.unlock()
+        assert (g.star() ?? 99) == skip_at + 1
+        pass_time(mut g, 5.0)
+        assert g.free && !g.won && !g.dealing && g.star() is .None && g.seated() == 0
+        for i in 0u64..4 { assert (i == 0 || g.units[i].live) && g.unit_frame(i).translation.y.abs() < 0.05 }
+    }
+}

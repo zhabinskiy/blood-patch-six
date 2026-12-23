@@ -308,7 +308,7 @@ priv fn Atlas.sketches(mut a: Atlas, p: Pen) {
 pub const WORDS: [str; 6] = ["RED", "ORANGE", "YELLOW", "GREEN", "BLUE", "PURPLE"]
 
 /// Atlas regions, mirrored by `region` constants in the scene shader.
-pub fn bake_atlas() -> Atlas {
+pub fn bake_atlas(named: bool) -> Atlas {
     let a = Atlas { px: Vec.zeroed_u8((ATLAS * ATLAS).to_u64()) }
     for i in 0u64..6 {
         let x = (i % 4).to_f32() * 512.0
@@ -317,8 +317,92 @@ pub fn bake_atlas() -> Atlas {
     }
     a.faceplate(Pen { x: 0.0, y: 384.0, k: 80.0, w: 2.2 })
     a.lid(Pen { x: 0.0, y: 1360.0, k: 80.0, w: 2.2 })
+    // Beside other devices the box needs a name of its own.
+    if named { a.text(Pen { x: 0.0, y: 1360.0, k: 80.0, w: 3.4 }, "PS-6", 11.6, 1.38, 0.46) }
     a.sketches(Pen { x: 1232.0, y: 1216.0, k: 64.0, w: 1.5 })
     move a
+}
+
+/// Texels per unit, and the size of one region, in the devices' own atlas.
+pub const LID_K: f32 = 60.0
+
+/// Prints for the devices after the first: region `i` holds device `i + 1`. Then the part names.
+pub fn bake_lids(units: [Unit]) -> Atlas {
+    let a = Atlas { px: Vec.zeroed_u8((ATLAS * ATLAS).to_u64()) }
+    for i in 1u64..units.len() {
+        let k = i - 1
+        a.device(Pen { x: (k % 2).to_f32() * 1024.0 + 512.0, y: (k / 2).to_f32() * 682.0 + 341.0, k: LID_K, w: 1.7 }, units[i].spec)
+    }
+    for i in 0u64..PARTS.len() {
+        a.text(Pen { x: (i % 4).to_f32() * 256.0, y: 1364.0 + (i / 4).to_f32() * 92.0, k: 1.0, w: 4.0 }, PARTS[i], 128.0, 46.0, 40.0)
+    }
+    move a
+}
+
+priv fn Atlas.ring(mut a: Atlas, p: Pen, r: f32) { for q in 0u32..4 { a.arc(p, 0.0, 0.0, r, q.to_f32() * std.f32.PI * 0.5, (q + 1).to_f32() * std.f32.PI * 0.5) } }
+
+/// One lid, about its own centre.
+priv fn Atlas.device(mut a: Atlas, p: Pen, s: Spec) {
+    let six = s.holes.len() == 6
+    let bold = Pen { w: 4.2, ..p }
+    let mid = Pen { w: 2.6, ..p }
+    match s.model {
+        1 => {
+            let (x, z) = if six { (-4.55f32, -3.45f32) } else { (-1.62f32, -3.08f32) }
+            a.text(mid, "PATCH SIX", x, z, 0.38)
+            // On the small one tall dials would hide anything printed just behind them.
+            if six { a.text(bold, "TB-2", x - 0.52, z + 0.72, 0.60) } else { a.text(Pen { w: 5.2, ..p }, "TB-2", 2.12, -2.92, 0.66) }
+            a.text(p, "ACID BASS", if six { x + 1.62 } else { x - 0.86 }, if six { z + 0.86 } else { -2.54 }, 0.18)
+            let names = ["TUNE", "CUT", "RESO", "ENV", "DECAY", "ACC"]
+            for i in 0u64..(if six { 6u64 } else { 5 }) {
+                let kx = if six { -0.9 + i.to_f32() * 1.24 } else { (i.to_f32() - 2.0) * 1.32 }
+                a.text(p, names[i], kx, if six { -3.80 } else { -0.52 }, 0.15)
+            }
+            if six {
+                a.line(mid, [-6.3, -2.18, 6.3, -2.18])
+                for c in s.holes { a.line(p, [c.x - 1.35, c.y + 1.02, c.x - 1.35, c.y + 1.86]) }
+            } else {
+                a.line(mid, [-3.5, -0.18, 3.5, -0.18])
+            }
+        }
+        2 => {
+            a.ring(mid, if six { s.hx - 0.98 } else { s.hx - 0.62 })
+            if six { a.ring(p, s.hx - 1.12) }
+            if six {
+                a.text(bold, "FRE-3", 0.0, -0.30, 0.66)
+                a.text(mid, "PATCH SIX", 0.0, 0.62, 0.32)
+                a.text(p, "DUB ECHO", 0.0, 1.22, 0.17)
+            } else {
+                a.text(bold, "FRE-3", -2.12, -1.50, 0.46)
+                a.text(p, "DUB ECHO", 2.12, -1.50, 0.19)
+                a.text(mid, "PATCH SIX", 0.0, 3.24, 0.28)
+            }
+        }
+        3 => {
+            if six {
+                a.text(mid, "PATCH SIX", -4.15, -3.55, 0.36)
+                a.text(bold, "01T", 4.95, -3.38, 0.62)
+                a.text(p, "8 BIT PATCH SYSTEM", 1.15, -3.38, 0.18)
+                a.line(mid, [-1.0, -3.10, 3.35, -3.10])
+            } else {
+                a.text(mid, "PATCH SIX", -1.70, -3.55, 0.34)
+                a.text(bold, "01T", 2.75, -3.38, 0.60)
+                a.text(p, "B", 1.62, -0.55, 0.20)
+                a.text(p, "A", 3.62, -1.40, 0.20)
+                a.line(mid, [-3.4, 0.36, 3.4, 0.36])
+            }
+        }
+        _ => {
+            a.text(bold, "PATCH SIX", -3.35, -3.10, 0.48)
+            a.text(Pen { w: 6.4, ..p }, "BRK-7", 3.50, -2.88, 0.86)
+            a.text(p, "BREAKBEAT UNIT", -3.80, -2.42, 0.18)
+            for i in 0u32..7 {
+                let x = -0.85 + i.to_f32() * 0.34
+                a.line(Pen { w: 5.4, ..p }, [x - 0.14, -2.52, x + 0.22, -3.30])
+            }
+            for i in 0u64..5 { a.line(mid, [s.holes[i].x + 0.86, s.holes[i].y - 0.55, s.holes[i + 1].x - 0.86, s.holes[i + 1].y - 0.55]) }
+        }
+    }
 }
 
 /// Two RGBA8 images packed from a `materials` recipe: albedo with roughness, normal with AO.

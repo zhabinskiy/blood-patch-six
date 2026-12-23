@@ -198,6 +198,11 @@ in vec3 vP, vN, vL, vCol, vMat;
 in vec2 vUV;
 uniform sampler2D uDecal, uWood, uWoodN, uNut, uNutN;
 uniform vec3 uSlot[6];
+// The device being drawn: holes on its lid, lamps beside them, ink, and its region of the lids' atlas.
+uniform sampler2D uLids;
+uniform vec2 uHole[6], uLampAt;
+uniform vec3 uPrint;
+uniform int uCount, uRegion;
 uniform vec3 uHue[6];
 uniform float uWord[6], uGlow[6], uPulse[6], uAlarm[6], uLamp[8];
 // `uFine`: rendered size over screen size. Later frames fill in what one frame is too coarse for.
@@ -208,8 +213,18 @@ float decal(vec2 px, float w) {
   float s = textureLod(uDecal, px / 2048.0, clamp(log2(max(w, 1e-3)) - 0.6, 0.0, 3.0)).r;
   return clamp((s - 0.5) * 16.0 / clamp(w, 0.35, 8.0) + 0.5, 0.0, 1.0);
 }
+float lids(vec2 px, float w) {
+  float s = textureLod(uLids, px / 2048.0, clamp(log2(max(w, 1e-3)) - 0.6, 0.0, 3.0)).r;
+  return clamp((s - 0.5) * 16.0 / clamp(w, 0.35, 8.0) + 0.5, 0.0, 1.0);
+}
 float word(vec2 q, float scale, int w, float uvpx) {
   vec2 px = q * scale;
+  // Part names live in the other atlas, half the size.
+  if (w >= 10) {
+    px *= 0.5; w -= 10;
+    if (w > 13 || abs(px.x) > 125.0 || abs(px.y) > 44.0) return 0.0;
+    return lids(vec2(float(w % 4) * 256.0 + 128.0, 1364.0 + float(w / 4) * 92.0 + 46.0) + px, uvpx * scale * 0.5);
+  }
   if (abs(px.x) > 250.0 || abs(px.y) > 88.0) return 0.0;
   return decal(vec2(float(w % 4) * 512.0 + 256.0, float(w / 4) * 184.0 + 92.0) + px, uvpx * scale);
 }
@@ -305,19 +320,25 @@ void main() {
     }
     s.ao = 1.0 - 0.30 * exp(-edge * 22.0) * dark;
     s.n = dark > 0.5 ? grain(gn, p * 34.0, 0.07) : normalize(gn + vec3(0.0, 0.0, br * 0.10));
-  } else if (id == 5 || id == 17) {
-    s.albedo = vec3(0.0165, 0.0170, 0.0185);
-    vec2 q = id == 17 ? vUV : vec2(vL.x + vL.z, vL.y);
-    s.n = grain(gn, q * 30.0, 0.20);
-    s.rough = 0.50 + 0.08 * noise(q * 5.0);
-    if (id == 17) {
+  } else if (id == 5 || id == 17 || id == 18) {
+    if (id != 18) s.albedo = vec3(0.0165, 0.0170, 0.0185);
+    vec2 q = id >= 17 ? vUV : vec2(vL.x + vL.z, vL.y);
+    s.n = grain(gn, q * 30.0, id == 18 ? 0.05 : 0.20);
+    s.rough = id == 18 ? s.rough + 0.05 * noise(q * 5.0) : 0.50 + 0.08 * noise(q * 5.0);
+    if (id >= 17) {
       vec2 p = vUV;
-      float pr = decal((p + vec2(7.0, 4.0)) * 80.0 + vec2(0.0, 1360.0), uvpx * 80.0);
-      s.albedo = mix(s.albedo, vec3(0.62, 0.61, 0.58), pr * 0.85);
-      for (int i = 0; i < 6; i++) {
-        vec2 c = p - vec2((float(i) - 2.5) * 2.12, 1.0), lp = c - vec2(0.0, 1.58);
+      if (id == 17) {
+        float pr = decal((p + vec2(7.0, 4.0)) * 80.0 + vec2(0.0, 1360.0), uvpx * 80.0);
+        s.albedo = mix(s.albedo, vec3(0.62, 0.61, 0.58), pr * 0.85);
+      } else {
+        float pr = lids(p * 60.0 + vec2(float(uRegion % 2) * 1024.0 + 512.0, float(uRegion / 2) * 682.0 + 341.0), uvpx * 60.0);
+        s.albedo = mix(s.albedo, uPrint, pr * 0.94); s.metal *= 1.0 - pr;
+      }
+      for (int i = 0; i < uCount; i++) {
+        vec2 c = p - uHole[i], lp = c - vec2(0.0, 1.58);
         float tag = fill(rbox(lp, vec2(0.92, 0.31), 0.10));
         if (tag > 0.0) {
+          s.metal *= 1.0 - tag;
           s.albedo = mix(s.albedo, uSlot[i] * 0.62, tag); s.rough = mix(s.rough, 0.38, tag); s.n = normalize(mix(s.n, gn, tag));
           float w = word(lp, 297.0, int(uWord[i] + 0.5), uvpx) * tag;
           s.albedo = mix(s.albedo, luma(uSlot[i]) > 0.42 ? vec3(0.03) : vec3(0.92), w);
@@ -334,7 +355,7 @@ void main() {
           s.glow += hue * exp(-d * 0.9) * 1.5 * exp(-t * 7.0);
         }
         s.glow += vec3(1.0, 0.05, 0.03) * uAlarm[i] * (exp(-max(d - 0.95, 0.0) * 2.2) * 0.7 + exp(-sq((d - 1.17) / 0.07)) * 2.5);
-        s.glow += hue * exp(-length(vec2(c.x, p.y + 0.55)) * 3.4) * uLamp[i] * 0.45;
+        s.glow += hue * exp(-length(c - uLampAt) * 3.4) * uLamp[i] * 0.45;
       }
     }
   } else if (id == 7) {
@@ -385,6 +406,21 @@ void main() {
     float d = length(vL.xz);
     s.coat = 1.0;
     s.albedo = mix(vCol, vec3(0.16, 0.075, 0.03), smoothstep(0.35, 0.0, abs(length(vP.xz - vec2(-15.6, -19.2)) - 2.25)) * 0.8);
+  } else if (id == 19) {
+    // A plain liquid-crystal panel: one column of blocks for every hole.
+    vec2 p = vUV; float hx = vCol.r;
+    vec3 off = vec3(0.225, 0.300, 0.035), on = vec3(0.020, 0.055, 0.018);
+    float n = float(uCount), wd = 2.0 * (hx - 0.16) / n, x = (p.x + hx - 0.16) / wd;
+    int i = int(clamp(floor(x), 0.0, n - 1.0));
+    vec2 cell = vec2(fract(x) * wd, (0.98 - p.y) / 0.24);
+    float row = floor(cell.y), dark = 0.0;
+    if (x > 0.0 && x < n && row >= 0.0 && row < 8.0) {
+      float d = rbox(vec2(cell.x - wd * 0.5, (fract(cell.y) - 0.5) * 0.24), vec2(wd * 0.5 - 0.05, 0.092), 0.01);
+      dark = fill(d) * (row < 1.0 + uLamp[i] * (4.5 + 2.4 * hash(vec2(float(i), 3.0))) ? 1.0 : 0.10);
+    }
+    s.albedo = mix(off, on, dark * 0.9) * (0.9 + 0.1 * step(0.12, fract(p.y * 16.0)));
+    s.glow = off * 0.35 * (1.0 - dark); s.coat = 0.9; s.metal = 0.0;
+    s.ao = 1.0 - 0.45 * exp(-min(hx - abs(p.x), 1.12 - abs(p.y)) * 9.0);
   } else if (id == 16) {
     float br = noise(vec2(vP.x * 1.2, vL.y * 60.0 + vL.z * 60.0)) - 0.5;
     s.rough += br * 0.14; s.albedo *= 1.0 + br * 0.14;
@@ -685,7 +721,7 @@ in vec2 vQ;
 uniform sampler2D uTex, uBloom, uSoft, uDepth;
 uniform mat4 uInv;
 uniform vec3 uEye;
-uniform float uFocus, uTime;
+uniform float uFocus, uTime, uNear;
 out vec4 oColor;
 // Undoes the scene's compressed storage.
 vec3 open(vec3 c) { float m = min(max(c.r, max(c.g, c.b)), 0.97); return c / (1.0 - m); }
@@ -703,7 +739,7 @@ void main() {
   vec4 w = uInv * vec4(vec3(vQ, texture(uDepth, vQ).r) * 2.0 - 1.0, 1.0);
   vec3 p = w.xyz / w.w;
   // The clutter behind the mat falls gently out of focus.
-  float soft = clamp((-p.z - 14.8) / 9.0, 0.0, 0.85) + clamp((p.z - 16.5) / 7.0, 0.0, 0.6);
+  float soft = clamp((-p.z - 14.8) / 9.0, 0.0, 0.85) + uNear * clamp((p.z - 16.5) / 7.0, 0.0, 0.6) * (1.0 - smoothstep(3.0, 6.0, p.y));
   vec4 lit = texture(uTex, vQ);
   vec3 c = mix(open(lit.rgb), texture(uSoft, vQ).rgb, clamp(soft, 0.0, 0.85));
   c = mix(c, texture(uBloom, vQ).rgb, 0.055);
@@ -841,5 +877,26 @@ void main() {
   c = clamp(c + (c * 4.0 - a - b - d - e) * 0.11, lo, hi);
   float g = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   oColor = vec4(c + (g - 0.5) * 0.006, 1.0);
+}
+"
+
+/// The banner's panel, laid over the finished scene before the device it holds.
+pub const PANEL_FS: str = "#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+in vec2 vQ;
+uniform vec4 uRect;
+uniform vec3 uShape;
+out vec4 oColor;
+void main() {
+  // Everything in halves of the screen's height.
+  vec2 k = vec2(uShape.x, 1.0), q = vQ * 2.0 - 1.0, p = (q - uRect.xy) * k;
+  vec2 d = abs(p) - uRect.zw * k + uShape.y;
+  float e = min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - uShape.y;
+  float a = clamp(0.5 - e / max(fwidth(e), 1e-5), 0.0, 1.0);
+  if (a <= 0.0) discard;
+  oColor = vec4(vec3(0.042, 0.040, 0.038), a * 0.92 * uShape.z);
 }
 "

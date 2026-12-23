@@ -28,6 +28,8 @@ pub struct Cables {
     /// Hardest landing of each loose plug since last read, in units per second.
     pub hit: Vec<f32>
     /// Pairs of segments, from different cables, near enough to touch.
+    /// Devices standing on the mat.
+    pub solids: Vec<Solid>
     priv near: Vec<(u64, u64)>
     priv tick: u32
 }
@@ -40,7 +42,7 @@ pub fn Cables.new() -> Cables {
     let c = Cables {
         p: Vec.filled(n, math.Vec3.ZERO), q: Vec.filled(n, math.Vec3.ZERO), v: Vec.filled(n, math.Vec3.ZERO)
         w: Vec.filled(n, 1.0), r: Vec.filled(n, CABLE_R), len: Vec.filled(CABLES, 0.0)
-        hit: Vec.filled(CABLES, 0.0), tick: 0, near: []
+        hit: Vec.filled(CABLES, 0.0), tick: 0, near: [], solids: [Solid { x: 0.0, z: BOX_Z, hx: BOX_HX, hz: BOX_HZ, h: BOX_H, round: false }]
     }
     for i in 0u64..CABLES {
         let (a, out) = cable_exit(i)
@@ -238,14 +240,29 @@ priv fn Cables.contact(mut c: Cables, j: u64) {
             n = if least == up { math.Vec3.new(0.0, k, slope * k) } else if least == front { math.Vec3.Z } else if least == back { math.Vec3.NEG_Z } else { math.Vec3.new(std.f32.signum(p.x), 0.0, 0.0) }
         }
     }
-    let bx = BOX_HX + r - p.x.abs()
-    let bz = BOX_HZ + r - (p.z - BOX_Z).abs()
-    let by = BOX_H + r - p.y
-    if bx > 0.0 && bz > 0.0 && by > 0.0 {
-        let least = std.f32.min(bx, std.f32.min(by, bz))
-        if least > deep {
-            deep = least
-            n = if least == by { math.Vec3.Y } else if least == bx { math.Vec3.new(std.f32.signum(p.x), 0.0, 0.0) } else { math.Vec3.new(0.0, 0.0, std.f32.signum(p.z - BOX_Z)) }
+    for b in c.solids {
+        let by = b.h + r - p.y
+        let sx = p.x - b.x
+        let sz = p.z - b.z
+        if by <= deep { continue }
+        if b.round {
+            let out = std.f32.sqrt(sx * sx + sz * sz)
+            let edge = b.hx + r - out
+            let least = std.f32.min(edge, by)
+            if edge > 0.0 && least > deep {
+                deep = least
+                n = if least == by { math.Vec3.Y } else { math.Vec3.new(sx / std.f32.max(out, 0.01), 0.0, sz / std.f32.max(out, 0.01)) }
+            }
+            continue
+        }
+        let bx = b.hx + r - sx.abs()
+        let bz = b.hz + r - sz.abs()
+        if bx > 0.0 && bz > 0.0 {
+            let least = std.f32.min(bx, std.f32.min(by, bz))
+            if least > deep {
+                deep = least
+                n = if least == by { math.Vec3.Y } else if least == bx { math.Vec3.new(std.f32.signum(sx), 0.0, 0.0) } else { math.Vec3.new(0.0, 0.0, std.f32.signum(sz)) }
+            }
         }
     }
     if deep > 0.0 {
@@ -328,7 +345,7 @@ pub fn Cables.jolt(mut c: Cables, i: u64, kick: math.Vec3) {
 
 /// Distance along `ray` to the cable's plug or cord, whichever is grabbed first, or `.None`.
 pub fn Cables.pick(c: Cables, i: u64, ray: math.Ray, reach: f32) -> Option<f32> {
-    let far = ray.at(140.0)
+    let far = ray.at(250.0)
     let best: Option<f32> = .None
     for k in 1u64..TIP {
         let near = math.closest_seg_seg(ray.origin, far, c.p[at(i, k)], c.p[at(i, k + 1)])

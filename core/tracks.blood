@@ -1,0 +1,632 @@
+/// The music of the devices. Every part is a seamless four-bar loop in D minor over the same four
+/// chords (Dm, Bb, F, C), so parts of one tempo can always be combined.
+namespace patchbay
+
+priv const RATE: f64 = 48000.0
+priv const ROOTS: [f32; 4] = [38.0, 34.0, 41.0, 36.0]
+priv const CHORDS: [[f32; 4]; 4] = [[57.0, 60.0, 62.0, 65.0], [57.0, 58.0, 62.0, 65.0], [57.0, 60.0, 64.0, 65.0], [55.0, 57.0, 60.0, 64.0]]
+
+/// A stereo loop being recorded onto; whatever runs past the end lands on the beginning.
+priv struct Tape {
+    s: Vec<f32>
+    n: u64
+    bpm: f64
+    /// Samples in one sixteenth, and how late every second one falls.
+    beat: f64
+    swing: f64
+}
+
+priv fn Tape.new(bpm: f64, swing: f64) -> Tape {
+    let g = audio.Groove.straight(bpm)
+    let n = (g.grid.bars_ns(4).to_f64() * RATE / 1.0e9 + 0.5).to_u64()
+    Tape { s: Vec.filled(n * 2, 0.0), n, bpm, beat: n.to_f64() / 64.0, swing }
+}
+
+priv fn Tape.spot(t: Tape, step: f64) -> u64 {
+    let odd = step.to_u64() % 2 == 1
+    ((step + if odd { t.swing } else { 0.0 }) * t.beat).to_u64()
+}
+
+priv fn Tape.put(mut t: Tape, at: u64, l: f64, r: f64) {
+    let k = at % t.n * 2
+    t.s[k] += l.to_f32()
+    t.s[k + 1] += r.to_f32()
+}
+
+@overflow(wrap)
+priv fn static_at(i: u64) -> f64 {
+    let x = (i * 2654435761 + 12345).to_u32()
+    x ^= x >> 15
+    x *= 2246822519
+    x ^= x >> 13
+    x *= 3266489917
+    x ^= x >> 16
+    x.to_f64() / 2147483648.0 - 1.0
+}
+
+/// One sound: `f` gets seconds, white noise and its bright top.
+priv fn Tape.hit(mut t: Tape, step: f64, secs: f64, gain: f64, pan: f64, f: (f64, f64, f64) -> f64) {
+    let first = t.spot(step)
+    let n = (secs * RATE).to_u64()
+    let a: f64 = 0.0
+    let b: f64 = 0.0
+    for i in 0..n {
+        let w = static_at(first + i)
+        let top = (w - 2.0 * a + b) * 0.35
+        b = a
+        a = w
+        let out = std.f64.min(1.0, (n - i).to_f64() / 400.0)
+        let y = f(i.to_f64() / RATE, w, top) * gain * out
+        t.put(first + i, y * std.f64.min(1.0, 1.0 - pan), y * std.f64.min(1.0, 1.0 + pan))
+    }
+}
+
+/// The nearest note of D minor at or above `midi`, so one shape fits every chord.
+priv fn in_key(midi: f32) -> f32 {
+    let pc = midi.to_u32() % 12
+    if pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 11 { midi + 1.0 } else { midi }
+}
+priv fn wave(x: f64) -> f64 { std.f64.sin(x * 6.283185307179586) }
+priv fn fall(x: f64, k: f64) -> f64 { std.f64.exp(-x * k) }
+priv fn hz_of(midi: f32) -> f64 { 440.0 * std.f64.pow(2.0, (midi.to_f64() - 69.0) / 12.0) }
+
+priv fn Tape.kick(mut t: Tape, step: f64, gain: f64, hz: f64, tail: f64) {
+    t.hit(step, 0.55, gain, 0.0) { x, w, top =>
+        let y = wave(hz * x + hz * 0.10 * (1.0 - fall(x, 42.0))) * fall(x, tail) + top * fall(x, 420.0) * 0.5
+        std.f64.tanh(y * 1.6) * 0.8
+    }
+}
+priv fn Tape.snare(mut t: Tape, step: f64, gain: f64, hz: f64) {
+    t.hit(step, 0.30, gain, 0.0) { x, w, top => wave(hz * x + 0.6 * (1.0 - fall(x, 60.0))) * fall(x, 22.0) * 0.7 + (w * 0.34 + top * 0.42) * fall(x, 17.0) }
+}
+priv fn Tape.clap(mut t: Tape, step: f64, gain: f64) {
+    t.hit(step, 0.34, gain, 0.0) { x, w, top =>
+        let k = std.f64.min(2.0, (x / 0.0105).floor())
+        (w * 0.4 + top * 0.5) * (fall(x - k * 0.0105, if k < 2.0 { 210.0 } else { 16.0 }) * 0.8)
+    }
+}
+priv fn Tape.hat(mut t: Tape, step: f64, gain: f64, close: f64, pan: f64) {
+    t.hit(step, 0.32, gain, pan) { x, w, top => top * fall(x, close) * 0.7 }
+}
+
+/// Calls `f(step, level)` for every digit of a pattern that repeats through the loop.
+priv fn each(pattern: str, f: (f64, f64) -> ()) {
+    for s in 0u64..64 {
+        let c = pattern.byte(s % pattern.len)
+        if c >= '1' && c <= '9' { f(s.to_f64(), (c - '0').to_f64() / 9.0) }
+    }
+}
+
+/// Smooths a saw's step so high notes stay clean. `p` is the phase, `d` its change per sample.
+priv fn blep(p: f64, d: f64) -> f64 {
+    if p < d { let k = p / d; k + k - k * k - 1.0 } else if p > 1.0 - d { let k = (p - 1.0) / d; k * k + k + k + 1.0 } else { 0.0 }
+}
+priv fn saw(p: f64, d: f64) -> f64 { 2.0 * p - 1.0 - blep(p, d) }
+
+@derive(Copy)
+priv struct Blade {
+    gain: f64 = 0.2
+    /// Cents between the two saws of each note.
+    wide: f64 = 9.0
+    /// Filter from and to, how fast it gets there, and how sharp it is.
+    from: f64 = 3000.0
+    to: f64 = 500.0
+    speed: f64 = 9.0
+    bite: f32 = 0.2
+    attack: f64 = 0.004
+    release: f64 = 0.08
+    /// Semitones the note arrives from, and how fast.
+    bend: f64 = 0.0
+    square: bool = false
+}
+
+/// Detuned saws through a ladder filter: stabs, pads and growling basses.
+priv fn Tape.saws(mut t: Tape, step: f64, secs: f64, notes: [f32], b: Blade) {
+    let first = t.spot(step)
+    let n = ((secs + b.release * 4.0) * RATE).to_u64()
+    let count = notes.len()
+    let ph: Vec<f64> = Vec.from_fn(count * 2) { i => (static_at(i * 7 + first) + 1.0) * 0.5 }
+    let lo = audio.LadderFilter.new(b.from.to_f32(), b.bite, 1.3)
+    let ro = audio.LadderFilter.new(b.from.to_f32(), b.bite, 1.3)
+    let spread = std.f64.pow(2.0, b.wide / 2400.0)
+    let bend: f64 = 1.0
+    let env: f64 = 0.0
+    for i in 0..n {
+        let x = i.to_f64() / RATE
+        if i % 32 == 0 {
+            let c = std.f64.clamp(b.to * std.f64.pow(b.from / b.to, fall(x, b.speed)), 30.0, 15000.0)
+            lo.set_params_smooth(c.to_f32(), b.bite, 1.3, 32)
+            ro.set_params_smooth(c.to_f32(), b.bite, 1.3, 32)
+            bend = std.f64.pow(2.0, b.bend * fall(x, 26.0) / 12.0)
+            env = std.f64.min(1.0, x / b.attack) * if x > secs { fall(x - secs, 1.0 / b.release) } else { 1.0 }
+        }
+        let l: f64 = 0.0
+        let r: f64 = 0.0
+        for k in 0..count {
+            let d = hz_of(notes[k]) * bend / RATE
+            for e in 0u64..2 {
+                let step_ = if e == 0 { d * spread } else { d / spread }
+                let p = ph[k * 2 + e] + step_
+                if p >= 1.0 { p -= 1.0 }
+                ph[k * 2 + e] = p
+                let y = if b.square { saw(p, step_) - saw(std.f64.fract(p + 0.42), step_) } else { saw(p, step_) }
+                let right = (k + e) % 2 == 1
+                l += y * if right { 0.45 } else { 1.0 }
+                r += y * if right { 1.0 } else { 0.45 }
+            }
+        }
+        let k = b.gain * env
+        t.put(first + i, lo.step((l * 0.4).to_f32()).to_f64() * k, ro.step((r * 0.4).to_f32()).to_f64() * k)
+    }
+}
+
+/// The silver box: one saw, one squealing filter, accents and slides. `notes` holds semitones over
+/// the bar's root as hex digits; `marks` has `x` for an accent, `s` for a slide into the next, `b` both.
+priv fn Tape.acid(mut t: Tape, notes: str, marks: str, lift: f32, base: f64, open: f64, bite: f32, decay: f64, gain: f64) {
+    let f = audio.LadderFilter.new(base.to_f32(), bite, 1.8)
+    let p: f64 = 0.0
+    let hz: f64 = 110.0
+    let goal: f64 = 110.0
+    let env: f64 = 0.0
+    let amp: f64 = 0.0
+    let hard: f64 = 0.0
+    let slid = false
+    let low: f64 = 0.0
+    // Twice round, so the start already follows from the end.
+    for lap in 0u32..2 {
+        for s in 0u64..64 {
+            let c = notes.byte(s % notes.len)
+            let m = marks.byte(s % marks.len)
+            let on = c != '.'
+            let n = (t.beat * (s + 1).to_f64()).to_u64() - (t.beat * s.to_f64()).to_u64()
+            let from = (t.beat * s.to_f64()).to_u64()
+            if on {
+                let semi = if c >= 'a' { (c - 'a').to_f32() + 10.0 } else { (c - '0').to_f32() }
+                goal = hz_of(in_key(ROOTS[s / 16] + lift + semi))
+                if !slid {
+                    hz = goal
+                    env = 1.0
+                    hard = if m == 'x' || m == 'b' { 1.0 } else { 0.0 }
+                }
+            }
+            slid = on && (m == 's' || m == 'b')
+            for i in 0..n {
+                hz += (goal - hz) * 0.0011
+                env *= 1.0 - 1.0 / (decay * (1.0 - 0.45 * hard) * RATE)
+                let gate = on && (slid || i < n * 11 / 20)
+                amp += ((if gate { 0.72 + 0.28 * hard } else { 0.0 }) - amp) * if gate { 0.012 } else { 0.0035 }
+                if i % 24 == 0 {
+                    let sweep = 0.75 + 0.25 * wave((from + i).to_f64() / t.n.to_f64())
+                    f.set_params_smooth(std.f64.clamp(base * sweep * std.f64.pow(2.0, env * (open + 0.9 * hard)), 60.0, 9000.0).to_f32(), bite, 1.8, 24)
+                }
+                let d = hz / RATE
+                p += d
+                if p >= 1.0 { p -= 1.0 }
+                let y = f.step((saw(p, d) * 0.62).to_f32()).to_f64()
+                low += (y - low) * 0.006
+                let o = std.f64.tanh((y - low * 0.35) * (1.7 + hard)) * amp * gain
+                if lap == 1 { t.put(from + i, o, o) }
+            }
+        }
+    }
+}
+
+/// Repeats that cross from side to side, duller each time. Goes round twice so the loop is seamless.
+priv fn Tape.echo(mut t: Tape, steps: f64, feed: f64, wet: f64, dull: f64) {
+    let gap = (steps * t.beat).to_u64()
+    let a: Vec<f64> = Vec.filled(gap, 0.0)
+    let b: Vec<f64> = Vec.filled(gap, 0.0)
+    let dry = t.s.clone()
+    let la: f64 = 0.0
+    let lb: f64 = 0.0
+    for lap in 0u64..3 {
+        for i in 0..t.n {
+            let k = (lap * t.n + i) % gap
+            let x = a[k]
+            let y = b[k]
+            la += (y - la) * dull
+            lb += (x - lb) * dull
+            a[k] = (dry[i * 2] + dry[i * 2 + 1]).to_f64() * 0.5 + la * feed
+            b[k] = lb * feed * 1.05
+            if lap == 2 {
+                t.s[i * 2] += (x * wet).to_f32()
+                t.s[i * 2 + 1] += (y * wet).to_f32()
+            }
+        }
+    }
+}
+
+/// Many close repeats: a small dark space.
+priv fn Tape.haze(mut t: Tape, wet: f64) {
+    let dry = t.s.clone()
+    let gaps = [1557u64, 2179, 2903, 3581]
+    for g in 0u64..4 {
+        let line: Vec<f64> = Vec.filled(gaps[g], 0.0)
+        let low: f64 = 0.0
+        for lap in 0u64..2 {
+            for i in 0..t.n {
+                let k = (lap * t.n + i) % gaps[g]
+                let y = line[k]
+                low += (y - low) * 0.32
+                line[k] = (dry[i * 2] + dry[i * 2 + 1]).to_f64() * 0.5 + low * 0.80
+                if lap == 1 {
+                    let c = i * 2 + g % 2
+                    t.s[c] += (y * wet * 0.5).to_f32()
+                }
+            }
+        }
+    }
+}
+
+priv fn Tape.done(move t: Tape, loud: f32) -> Vec<f32> {
+    let out = audio.master_loop(audio.Buffer { sample_rate: audio.SR, samples: t.s }, loud, -3.0, 400.0)
+    move out.samples
+}
+
+/// Voices that Blood's own score engine plays, set in the same grid.
+priv fn score(bpm: f64) -> audio.Score {
+    let g = audio.Groove.straight(bpm).with_humanize_ms(0.0)
+    audio.Score.new(g, audio.Key.d_minor(), g.grid.bars_ns(4))
+}
+priv fn bounce(move sc: audio.Score, bpm: f64, loud: f32) -> Vec<f32> {
+    sc.master_target(loud, -3.0)
+    let out = sc.bounce_loop(audio.KitBank.empty(), audio.LoopSpec.bars(audio.Groove.straight(bpm).grid, 4, 1))
+    move out.samples
+}
+
+// ---- TB-2: acid ------------------------------------------------------------
+
+/// 0 drums, 1 the acid bass, 2 hats, 3 stabs, 4 a second line up high, 5 a hoover.
+pub fn acid_part(id: u64, bpm: f64) -> Vec<f32> {
+    let t = Tape.new(bpm, 0.0)
+    match id {
+        0 => {
+            each("9...9...9...9...") { s, v => t.kick(s, 0.85 * v, 49.0, 6.5) }
+            each("....8.......8..3") { s, v => t.clap(s, 0.62 * v) }
+            t.done(-17.5)
+        }
+        1 => {
+            t.acid("00c.0370.0c0a.3.", "x.s.x..s..b.x...", 0.0, 210.0, 3.3, 0.80, 0.16, 0.55)
+            t.done(-19.0)
+        }
+        2 => {
+            each("..9...9...9...9.") { s, v => t.hat(s, 0.60 * v, 11.0, 0.08) }
+            each("6353635363536357") { s, v => t.hat(s, 0.36 * v, 62.0, -0.22) }
+            t.done(-26.0)
+        }
+        3 => {
+            for b in 0u64..4 {
+                for s in [3.0f64, 6.0, 11.0] {
+                    t.saws(b.to_f64() * 16.0 + s, 0.09, CHORDS[b], Blade { gain: 0.24, from: 5200.0, to: 420.0, speed: 13.0, bite: 0.32, wide: 14.0 })
+                }
+            }
+            t.echo(3.0, 0.46, 0.42, 0.30)
+            t.done(-23.0)
+        }
+        4 => {
+            t.acid("c.f.c..7.a.c..3.", "s.x...s...x.....", 12.0, 520.0, 2.4, 0.86, 0.11, 0.42)
+            t.echo(3.0, 0.52, 0.45, 0.35)
+            t.done(-24.0)
+        }
+        _ => {
+            for b in 0u64..4 {
+                let n = ROOTS[b] + 24.0
+                t.saws(b.to_f64() * 16.0, t.beat * 5.0 / RATE, [n, n + 7.0, n + 12.0], Blade { gain: 0.20, from: 4200.0, to: 1500.0, speed: 4.0, bite: 0.15, wide: 34.0, bend: -5.0, attack: 0.02, release: 0.12 })
+                t.saws(b.to_f64() * 16.0 + 8.0, t.beat * 3.0 / RATE, [in_key(n + 3.0), in_key(n + 10.0)], Blade { gain: 0.18, from: 3600.0, to: 1200.0, speed: 5.0, bite: 0.15, wide: 34.0, bend: 4.0, attack: 0.02, release: 0.12 })
+            }
+            t.echo(6.0, 0.30, 0.30, 0.40)
+            t.done(-24.0)
+        }
+    }
+}
+
+// ---- Fre-3: dub ------------------------------------------------------------
+
+/// 0 one-drop drums, 1 sub, 2 shakers and echoing rim, 3 the offbeat skank, 4 melodica, 5 siren.
+pub fn dub_part(id: u64, bpm: f64) -> Vec<f32> {
+    let t = Tape.new(bpm, 0.16)
+    match id {
+        0 => {
+            each("........9.......") { s, v => t.kick(s, 0.9 * v, 46.0, 7.0) }
+            each("........9.....3.") { s, v => t.snare(s, 0.5 * v, 205.0) }
+            each("..............4.") { s, v => t.kick(s, 0.9 * v, 46.0, 9.0) }
+            t.haze(0.20)
+            t.done(-19.5)
+        }
+        1 => {
+            // Notes lean on the space after the one.
+            let line: [(f64, f32, f64); 6] = [(0.0, 0.0, 2.6), (3.0, 0.0, 0.8), (4.0, 7.0, 1.8), (6.0, 12.0, 1.6), (10.0, 7.0, 1.6), (13.0, -5.0, 2.2)]
+            for b in 0u64..4 {
+                for (s, up, len) in line {
+                    let hz = hz_of(ROOTS[b] + up)
+                    let hold = len * t.beat / RATE
+                    t.hit(b.to_f64() * 16.0 + s, hold + 0.10, 0.62, 0.0) { x, w, top =>
+                        let e = std.f64.min(1.0, x * 160.0) * if x > hold { fall(x - hold, 40.0) } else { 1.0 }
+                        std.f64.tanh((wave(hz * x) + 0.22 * wave(hz * 2.0 * x) + 0.10 * wave(hz * 3.0 * x)) * 1.3) * e
+                    }
+                }
+            }
+            t.done(-19.0)
+        }
+        2 => {
+            each("5263526352635263") { s, v => t.hat(s, 0.26 * v, 34.0, 0.30) }
+            each("...7.....5......") { s, v =>
+                t.hit(s, 0.12, 0.5 * v, -0.3) { x, w, top => (wave(820.0 * x) + 0.6 * wave(1310.0 * x)) * fall(x, 60.0) + top * fall(x, 300.0) }
+            }
+            t.echo(3.0, 0.62, 0.55, 0.22)
+            t.done(-25.5)
+        }
+        3 => {
+            for b in 0u64..4 {
+                for s in [4.0f64, 12.0] {
+                    t.saws(b.to_f64() * 16.0 + s, 0.075, CHORDS[b], Blade { gain: 0.30, from: 2600.0, to: 700.0, speed: 16.0, bite: 0.18, wide: 6.0, square: true })
+                }
+            }
+            t.echo(3.0, 0.66, 0.60, 0.17)
+            t.haze(0.22)
+            t.done(-22.0)
+        }
+        4 => {
+            let tune: [(f64, f32, f64); 11] = [
+                (2.0, 69.0, 3.0), (6.0, 72.0, 1.6), (8.0, 74.0, 5.0), (18.0, 74.0, 2.0), (21.0, 72.0, 2.0), (24.0, 69.0, 5.0),
+                (34.0, 65.0, 2.0), (37.0, 67.0, 2.0), (40.0, 69.0, 5.0), (50.0, 67.0, 3.0), (54.0, 64.0, 4.0),
+            ]
+            for (s, midi, len) in tune {
+                let hz = hz_of(midi)
+                let hold = len * t.beat / RATE
+                t.hit(s, hold + 0.12, 0.34, 0.12) { x, w, top =>
+                    // A reed: hollow, breathy, with the shake of a hand.
+                    let p = hz * x + 0.012 * hz / 5.4 * std.f64.min(1.0, x * 2.5) * wave(5.4 * x)
+                    let e = std.f64.min(1.0, x * 28.0) * if x > hold { fall(x - hold, 30.0) } else { 1.0 }
+                    (wave(p) * 0.7 + wave(p * 3.0) * 0.30 + wave(p * 5.0) * 0.16 + wave(p * 2.0) * 0.14 + w * 0.022) * e
+                }
+            }
+            t.echo(3.0, 0.58, 0.46, 0.20)
+            t.haze(0.18)
+            t.done(-23.0)
+        }
+        _ => {
+            for (s, hz, rate) in [(8.0f64, 620.0f64, 5.2f64), (40.0, 780.0, 7.6)] {
+                t.hit(s, 1.7, 0.30, 0.0) { x, w, top =>
+                    let p = hz * x + hz * 0.32 / (6.283 * rate) * (1.0 - std.f64.cos(6.283 * rate * x)) - hz * 0.10 * x * x
+                    std.f64.tanh(wave(p) * 1.8) * std.f64.min(1.0, x * 30.0) * fall(std.f64.max(0.0, x - 1.1), 6.0)
+                }
+            }
+            t.echo(3.0, 0.70, 0.62, 0.20)
+            t.echo(2.0, 0.40, 0.30, 0.20)
+            t.done(-25.0)
+        }
+    }
+}
+
+// ---- 01T: chiptune ---------------------------------------------------------
+
+/// 0 noise drums, 1 triangle bass, 2 ticking noise, 3 arpeggio, 4 counter-melody, 5 lead.
+pub fn chip_part(id: u64, bpm: f64) -> Vec<f32> {
+    let sc = score(bpm)
+    let k = audio.Groove.straight(bpm).grid
+    let len = (k.step_ns().to_f64())
+    match id {
+        0 => {
+            for b in 1u32..=4 {
+                for (s, midi, drop, v) in [(0u32, 57.0f32, -26.0f32, 0.95f32), (6, 57.0, -26.0, 0.7), (8, 57.0, -26.0, 0.95), (14, 57.0, -26.0, 0.6)] {
+                    sc.chip_note(audio.ChipSpec { at_ns: k.bar_step_ns(b, s), dur_ns: 110_000_000, midi, vel: v, wave: .Triangle, glide_st: drop, glide_ms: 90.0, room: 0.0 })
+                }
+                for s in [4u32, 12] {
+                    sc.chip_note(audio.ChipSpec { at_ns: k.bar_step_ns(b, s), dur_ns: 120_000_000, midi: 92.0, vel: 0.62, wave: .Noise, decay_ms: 90.0, sustain: 0.0, room: 0.05 })
+                }
+            }
+            bounce(move sc, bpm, -19.0)
+        }
+        1 => {
+            for b in 0u32..4 {
+                let n = ROOTS[b.to_u64()] + 12.0
+                for (s, up) in [(0u32, 0.0f32), (2, 0.0), (4, 12.0), (6, 0.0), (8, 0.0), (10, 7.0), (12, 12.0), (14, 7.0)] {
+                    sc.chip_note(audio.ChipSpec { at_ns: k.bar_step_ns(b + 1, s), dur_ns: (len * 1.6).to_u64(), midi: n + up, vel: 0.9, wave: .Triangle, room: 0.0 })
+                }
+            }
+            bounce(move sc, bpm, -19.5)
+        }
+        2 => {
+            for b in 1u32..=4 {
+                for s in 0u32..16 {
+                    if s % 4 == 0 { continue }
+                    sc.chip_note(audio.ChipSpec { at_ns: k.bar_step_ns(b, s), dur_ns: 40_000_000, midi: if s % 4 == 2 { 112.0 } else { 104.0 }, vel: if s % 4 == 2 { 0.6 } else { 0.32 }, pan: if s % 2 == 0 { 0.2 } else { -0.2 }, wave: if s == 14 { .NoiseMetallic } else { .Noise }, decay_ms: 30.0, sustain: 0.0, room: 0.0 })
+                }
+            }
+            bounce(move sc, bpm, -27.0)
+        }
+        3 => {
+            for b in 0u32..4 {
+                let c = CHORDS[b.to_u64()]
+                for s in 0u32..8 {
+                    sc.chip_note(audio.ChipSpec { at_ns: k.bar_step_ns(b + 1, s * 2), dur_ns: (len * 1.7).to_u64(), midi: c[0], vel: if s % 4 == 0 { 0.8 } else { 0.55 }, pan: if s % 2 == 0 { -0.35 } else { 0.35 }, wave: .Pulse, duty: .Duty12, arp_hz: 50.0, st1: c[1] - c[0], st2: c[3] - c[0], decay_ms: 160.0, sustain: 0.35, room: 0.12 })
+                }
+            }
+            bounce(move sc, bpm, -23.5)
+        }
+        4 => {
+            for i in 0u32..32 {
+                let c = CHORDS[(i / 8).to_u64()]
+                let n = c[([0u64, 2, 3, 1, 3, 2, 1, 2])[(i % 8).to_u64()]] + 12.0
+                for e in 0u32..2 {
+                    // The second is its own echo, a dotted eighth later.
+                    let at = k.bar_step_ns(1, 0) + (len * (i * 2 + e * 3).to_f64()).to_u64()
+                    sc.chip_note(audio.ChipSpec { at_ns: at % k.bars_ns(4), dur_ns: (len * 0.9).to_u64(), midi: n, vel: if e == 0 { 0.7 } else { 0.28 }, pan: if e == 0 { -0.25 } else { 0.4 }, wave: .Pulse, duty: .Duty50, decay_ms: 70.0, sustain: 0.4, room: 0.10 })
+                }
+            }
+            bounce(move sc, bpm, -24.0)
+        }
+        _ => {
+            let tune: [(u32, f32, f64); 18] = [
+                (0, 74.0, 2.6), (3, 77.0, 2.6), (6, 81.0, 5.0), (12, 79.0, 1.7), (14, 77.0, 1.7), (16, 77.0, 2.6), (19, 74.0, 2.6), (22, 70.0, 6.0),
+                (32, 72.0, 2.6), (35, 77.0, 2.6), (38, 81.0, 3.4), (42, 84.0, 3.4), (46, 81.0, 1.7), (48, 79.0, 2.6), (51, 76.0, 2.6), (54, 72.0, 3.4), (58, 74.0, 2.0), (61, 76.0, 2.0),
+            ]
+            for (s, midi, n) in tune {
+                sc.chip_note(audio.ChipSpec { at_ns: k.bar_step_ns(s / 16 + 1, s % 16), dur_ns: (len * n).to_u64(), midi, vel: 0.8, pan: 0.08, wave: .Pulse, duty: .Duty25, decay_ms: 220.0, sustain: 0.6, glide_st: 0.0, room: 0.22 })
+            }
+            bounce(move sc, bpm, -22.5)
+        }
+    }
+}
+
+// ---- BRK-7: jungle ---------------------------------------------------------
+
+/// 0 the break, 1 reese bass, 2 rides, 3 strings, 4 a rave stab, 5 a chopped voice.
+pub fn break_part(id: u64, bpm: f64) -> Vec<f32> {
+    let t = Tape.new(bpm, 0.10)
+    match id {
+        0 => {
+            // Two bars of break, then two with the snares thrown about.
+            let kicks = "9.8.......87........8.8......87.9.8.......8........8......8..8.."
+            let snares = "....9..3.4..9..4....9..3.4....9.....9..3.4..9..4..9..3.4..9.4678"
+            each(kicks) { s, v => t.kick(s, 0.72 * v, 58.0, 12.0) }
+            each(snares) { s, v => t.snare(s, 0.62 * v, 228.0) }
+            each("6.4.6.4.6.4.6.5.") { s, v => t.hat(s, 0.34 * v, 30.0, 0.15) }
+            t.haze(0.10)
+            t.done(-17.5)
+        }
+        1 => {
+            for b in 0u64..4 {
+                let at = b.to_f64() * 16.0
+                let hold = t.beat / RATE
+                t.saws(at, hold * 9.0, [ROOTS[b]], Blade { gain: 0.62, from: 300.0, to: 640.0, speed: 2.2, bite: 0.28, wide: 38.0, attack: 0.012, release: 0.05 })
+                t.saws(at + 10.0, hold * 2.4, [ROOTS[b] + 12.0], Blade { gain: 0.50, from: 900.0, to: 380.0, speed: 6.0, bite: 0.28, wide: 38.0, release: 0.04 })
+                t.saws(at + 13.0, hold * 2.4, [ROOTS[b] + 7.0], Blade { gain: 0.55, from: 700.0, to: 380.0, speed: 6.0, bite: 0.28, wide: 38.0, bend: -3.0, release: 0.04 })
+                for (s, up, n) in [(0.0f64, 0.0f32, 9.0f64), (10.0, 12.0, 2.4), (13.0, 7.0, 2.4)] {
+                    let hz = hz_of(ROOTS[b] + up)
+                    t.hit(at + s, hold * n, 0.40, 0.0) { x, w, top => wave(hz * x) * std.f64.min(1.0, x * 120.0) }
+                }
+            }
+            t.done(-18.5)
+        }
+        2 => {
+            each("7.4.7.4.7.4.7.46") { s, v =>
+                t.hit(s, 0.30, 0.30 * v, -0.2) { x, w, top => (top * 0.8 + 0.12 * wave(5210.0 * x) + 0.10 * wave(7340.0 * x)) * fall(x, 15.0) }
+            }
+            each(".3.5.3.5.3.5.3.5") { s, v => t.hat(s, 0.30 * v, 80.0, 0.35) }
+            t.done(-27.0)
+        }
+        3 => {
+            for b in 0u64..4 {
+                t.saws(b.to_f64() * 16.0, t.beat * 15.0 / RATE, CHORDS[b], Blade { gain: 0.15, from: 700.0, to: 2100.0, speed: 1.6, bite: 0.06, wide: 13.0, attack: 0.16, release: 0.22, square: true })
+                t.saws(b.to_f64() * 16.0, t.beat * 15.0 / RATE, [CHORDS[b][1] + 12.0, CHORDS[b][3] + 12.0], Blade { gain: 0.08, from: 900.0, to: 2800.0, speed: 1.6, bite: 0.06, wide: 17.0, attack: 0.30, release: 0.22 })
+            }
+            t.echo(4.0, 0.30, 0.22, 0.30)
+            t.haze(0.25)
+            t.done(-22.5)
+        }
+        4 => {
+            for (s, up) in [(0.0f64, 0.0f32), (3.0, 0.0), (6.0, 3.0), (32.0, 0.0), (35.0, 0.0), (38.0, -2.0), (44.0, 0.0)] {
+                t.saws(s, 0.13, [in_key(62.0 + up), in_key(65.0 + up), in_key(69.0 + up), in_key(74.0 + up)], Blade { gain: 0.24, from: 7000.0, to: 1600.0, speed: 7.0, bite: 0.10, wide: 18.0, release: 0.05 })
+            }
+            t.echo(3.0, 0.50, 0.40, 0.34)
+            t.haze(0.15)
+            t.done(-22.5)
+        }
+        _ => {
+            let sc = score(bpm)
+            let k = audio.Groove.straight(bpm).grid
+            for (s, midi, up, n) in [(8u32, 69.0f32, 3.0f32, 260u64), (11, 72.0, 0.0, 120), (13, 72.0, -3.0, 420), (40, 69.0, 3.0, 260), (43, 74.0, 0.0, 120), (45, 74.0, -5.0, 520)] {
+                for e in 0u32..3 {
+                    // Thrown forward, quieter each time.
+                    let at = (s + e * 6) % 64
+                    sc.vocal_note(audio.VocalSpec { at_ns: k.bar_step_ns(at / 16 + 1, at % 16), dur_ns: n * 1_000_000, midi, vel: [0.85f32, 0.40, 0.18][e.to_u64()], pan: [0.0f32, -0.5, 0.5][e.to_u64()], vowel: .O, vowel_end: .A, attack_ms: 8.0, release_ms: 90.0, glide_st: up, glide_ms: 130.0, bright: 0.72, breath: 0.10, room: 0.5 })
+                }
+            }
+            sc.space(2.0, 14.0, 0.5, 1.0)
+            bounce(move sc, bpm, -24.0)
+        }
+    }
+}
+
+// ---- blends: heard only while exactly two devices share the cables ---------
+
+pub const BLENDS: u64 = 6
+/// Which two devices make blend `i`.
+pub const PAIRS: [(u64, u64); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+
+pub fn blend_part(id: u64, bpm: f64) -> Vec<f32> {
+    let t = Tape.new(bpm, 0.12)
+    match id {
+        0 => {
+            // Box and acid: a lazy electric piano answering a sleepy, rounded acid line.
+            t.acid("....7..a..c.....", "....s..s..x.....", 12.0, 330.0, 1.9, 0.62, 0.22, 0.30)
+            for b in 0u64..4 {
+                for (s, k) in [(2.0f64, 3u64), (5.0, 2), (9.0, 1), (14.0, 2)] {
+                    let hz = hz_of(CHORDS[b][k] + 12.0)
+                    t.hit(b.to_f64() * 16.0 + s, 1.3, 0.24, if k % 2 == 0 { -0.4 } else { 0.4 }) { x, w, top =>
+                        wave(hz * x + 0.30 * fall(x, 7.0) * wave(hz * x) + 0.05 * fall(x, 24.0) * wave(hz * 14.0 * x)) * std.f64.min(1.0, x * 400.0) * fall(x, 2.8)
+                    }
+                }
+            }
+            t.echo(3.0, 0.45, 0.35, 0.25)
+            t.done(-22.0)
+        }
+        1 => {
+            // Box and dub: a slow choir breathing through the chords.
+            let sc = score(bpm)
+            let k = audio.Groove.straight(bpm).grid
+            let c = [audio.Chord.from_intervals(50u8, 7, 12, 15, 4), audio.Chord.from_intervals(46u8, 7, 16, 19, 4), audio.Chord.from_intervals(53u8, 7, 11, 16, 4), audio.Chord.from_intervals(48u8, 7, 16, 21, 4)]
+            for b in 0u32..4 { sc.vocal_chord_ns(k.bar_step_ns(b + 1, 0), k.bars_ns(1), c[b.to_u64()], .U, .O, 0.6, 30.0) }
+            sc.space(3.2, 24.0, 0.5, 1.4)
+            bounce(move sc, bpm, -22.0)
+        }
+        2 => {
+            // Box and chip: a music-box lullaby on a soft triangle.
+            let sc = score(bpm)
+            let k = audio.Groove.straight(bpm).grid
+            let tune: [(u32, f32); 20] = [(0, 86.0), (3, 81.0), (6, 77.0), (8, 81.0), (12, 84.0), (16, 82.0), (19, 77.0), (22, 74.0), (24, 77.0), (28, 81.0), (32, 84.0), (35, 81.0), (38, 77.0), (40, 81.0), (44, 88.0), (48, 86.0), (51, 84.0), (54, 79.0), (56, 76.0), (60, 79.0)]
+            for (s, midi) in tune {
+                let at = k.bar_step_ns(s / 16 + 1, s % 16)
+                sc.chip_note(audio.ChipSpec { at_ns: at, dur_ns: 420_000_000, midi, vel: 0.62, wave: .Triangle, decay_ms: 320.0, sustain: 0.2, release_ms: 140.0, room: 0.55 })
+                sc.modal_hit(audio.ModalSpec { at_ns: at, midi, vel: 0.35, material: .Bell, tight: 0.3, bright: 0.3, room: 0.7, pan: if s % 8 < 4 { -0.3 } else { 0.3 } })
+            }
+            sc.space(2.6, 18.0, 0.5, 1.2)
+            bounce(move sc, bpm, -23.0)
+        }
+        3 => {
+            // Acid and dub: chords opening and closing under water, over a rolling low pulse.
+            for b in 0u64..4 {
+                for (s, top) in [(0.0f64, 700.0f64), (3.0, 1000.0), (6.0, 1500.0), (9.0, 2300.0), (12.0, 1400.0)] {
+                    t.saws(b.to_f64() * 16.0 + s, 0.16, CHORDS[b], Blade { gain: 0.22, from: top, to: 260.0, speed: 7.0, bite: 0.62, wide: 11.0, release: 0.05 })
+                }
+                for s in 0u64..16 {
+                    if s % 4 == 0 { continue }
+                    let hz = hz_of(ROOTS[b])
+                    t.hit((b * 16 + s).to_f64(), 0.13, 0.30, 0.0) { x, w, top => wave(hz * x) * std.f64.min(1.0, x * 200.0) * fall(x, 14.0) }
+                }
+            }
+            t.echo(3.0, 0.60, 0.55, 0.20)
+            t.haze(0.16)
+            t.done(-21.5)
+        }
+        4 => {
+            // Acid and chip: the last level. Everything twice as fast.
+            t.swing = 0.0
+            for i in 0u64..128 {
+                let b = i / 32
+                let up: f32 = ([0.0f32, 12.0, 0.0, 12.0, 0.0, 12.0, 3.0, 15.0])[i % 8]
+                let hz = hz_of(in_key(ROOTS[b] + 24.0 + up))
+                t.hit(i.to_f64() * 0.5, 0.09, 0.26, if i % 2 == 0 { -0.3 } else { 0.3 }) { x, w, top =>
+                    let p = std.f64.fract(hz * x)
+                    std.f64.clamp((saw(p, hz / RATE) - saw(std.f64.fract(p + 0.25), hz / RATE)) * 0.8, -1.0, 1.0) * fall(x, 24.0)
+                }
+            }
+            for b in 0u64..4 { t.saws(b.to_f64() * 16.0, t.beat * 2.0 / RATE, [ROOTS[b] + 24.0, ROOTS[b] + 31.0, ROOTS[b] + 36.0], Blade { gain: 0.26, from: 6000.0, to: 900.0, speed: 8.0, bite: 0.2, wide: 22.0, bend: 7.0 }) }
+            each("............6.77") { s, v => t.snare(s, 0.34 * v, 260.0) }
+            t.done(-21.5)
+        }
+        _ => {
+            // Dub and chip: far-off bleeps drifting over a wide pad.
+            for b in 0u64..4 { t.saws(b.to_f64() * 16.0, t.beat * 15.0 / RATE, CHORDS[b], Blade { gain: 0.14, from: 380.0, to: 1300.0, speed: 0.9, bite: 0.10, wide: 16.0, attack: 0.7, release: 0.35 }) }
+            for (s, midi) in [(3.0f64, 93.0f32), (5.0, 89.0), (14.0, 86.0), (22.0, 94.0), (27.0, 89.0), (35.0, 96.0), (37.0, 93.0), (46.0, 84.0), (52.0, 91.0), (59.0, 88.0)] {
+                let hz = hz_of(midi)
+                t.hit(s, 0.16, 0.12, 0.0) { x, w, top => std.f64.clamp(wave(hz * x) * 3.0, -1.0, 1.0) * fall(x, 26.0) }
+            }
+            t.echo(5.0, 0.66, 0.60, 0.26)
+            t.haze(0.20)
+            t.done(-22.5)
+        }
+    }
+}

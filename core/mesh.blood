@@ -21,6 +21,8 @@ pub const TURNED: f32 = 13.0
 pub const COFFEE: f32 = 14.0
 pub const BRUSHED: f32 = 16.0
 pub const POWDER_TOP: f32 = 17.0
+pub const LID: f32 = 18.0
+pub const LCD: f32 = 19.0
 
 @derive(Copy)
 pub struct Paint {
