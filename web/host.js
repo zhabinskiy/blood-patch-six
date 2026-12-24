@@ -588,7 +588,8 @@ async function main() {
   });
   icon();
   $("test").addEventListener("click", plain);
-  document.addEventListener("visibilitychange", () => { roused = false; if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+  // The music plays on in a hidden tab. Phones may cut it off by themselves, so coming back starts it again.
+  document.addEventListener("visibilitychange", () => { if (document.hidden) return; roused = false; if (ac && ac.state !== "running") ac.resume().then(icon, icon); });
   const step = (now) => {
     const dt = Math.max(0, (now - last) / 1000); last = Math.max(last, now);
     const t0 = performance.now(), drew = X.pb_frame(H, dt, 1);
