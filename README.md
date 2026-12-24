@@ -30,7 +30,7 @@ for details about rendering and audio. The game needs a browser with WebGL 2, an
 ## Run it
 
 The finished game is one self-contained file, `dist/index.html`, and it is kept in the repository.
-The files next to it are only its browser and home screen icons.
+The files next to it are only its icons and the picture shown when the link is shared.
 Open it in a browser, or serve the folder:
 
 ```bash
