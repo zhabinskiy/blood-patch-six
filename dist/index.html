@@ -120,21 +120,34 @@ const text = (p, n) => utf8.decode(mem.u8(p, n));
 // ---- WebGL -----------------------------------------------------------------
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false, powerPreference: "high-performance" });
 if (gl) { gl.getExtension("EXT_color_buffer_float"); gl.getExtension("EXT_color_buffer_half_float"); gl.getExtension("OES_texture_float_linear"); }
-const table = [null];
-const keep = (o) => table.push(o) - 1;
+const table = [null], unused = [];
+function keep(o) {
+  const i = unused.pop() ?? table.length;
+  table[i] = o;
+  return i;
+}
 let prog = null, dots = null;
 const where = (p, n) => {
   const name = text(p, n);
   return (prog.at[name] ??= { l: gl.getUniformLocation(prog.p, name) }).l;
 };
-function texture(filter, wrap) {
+function texture(filter, wrap, unit = 0) {
   const t = gl.createTexture();
-  gl.activeTexture(gl.TEXTURE0);
+  gl.activeTexture(gl.TEXTURE0 + unit);
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+  return t;
+}
+// The scene and its resolved image share a texture. Allocate storage only for targets
+// that are actually drawn into, or sampled before their first draw (the history).
+function targetTexture(o, unit) {
+  const t = texture(o.kind ? gl.LINEAR : gl.NEAREST, gl.CLAMP_TO_EDGE, unit);
+  const format = [gl.DEPTH_COMPONENT24, gl.RG8, gl.RGBA16F, gl.RGBA16F, gl.RGBA8][o.kind];
+  gl.texStorage2D(gl.TEXTURE_2D, 1, format, o.w, o.h);
+  o.t = t;
   return t;
 }
 const env = {
@@ -164,8 +177,10 @@ const env = {
   },
   gl_number(np, nn, x) { const l = where(np, nn); if (l) gl.uniform1i(l, x); },
   gl_bind(np, nn, unit, t) {
+    const o = table[t];
+    const image = o.t ?? targetTexture(o, unit);
     gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, table[t].t);
+    gl.bindTexture(gl.TEXTURE_2D, image);
     gl.uniform1i(where(np, nn), unit);
   },
   gl_mesh(vp, vn, ip, inn, layout) {
@@ -214,46 +229,37 @@ const env = {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.FLOAT, mem.f32(p, n));
     return i;
   },
-  gl_target(w, h, kind) {
-    const f = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
-    if (kind === 3) {
-      const n = Math.min(4, gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES)[0] ?? 0);
-      const bufs = [[gl.RGBA16F, gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]].map(([fmt, at]) => {
-        const r = gl.createRenderbuffer();
-        gl.bindRenderbuffer(gl.RENDERBUFFER, r);
-        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, fmt, w, h);
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, r);
-        return r;
-      });
-      return keep({ f, w, h, bufs });
-    }
-    const t = texture(kind ? gl.LINEAR : gl.NEAREST, gl.CLAMP_TO_EDGE);
-    const [int, fmt, ty] = [[gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT], [gl.RG8, gl.RG, gl.UNSIGNED_BYTE], [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT], null, [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE]][kind];
-    gl.texImage2D(gl.TEXTURE_2D, 0, int, w, h, 0, fmt, ty, null);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, kind ? gl.COLOR_ATTACHMENT0 : gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
-    return keep({ f, w, h, t });
-  },
+  gl_target(w, h, kind) { return keep({ w, h, kind }); },
   gl_free(i) {
     const o = table[i];
-    gl.deleteFramebuffer(o.f);
-    if (o.t) gl.deleteTexture(o.t);
-    o.bufs?.forEach((b) => gl.deleteRenderbuffer(b));
+    if (o.f) gl.deleteFramebuffer(o.f);
+    if (o.t && !o.shared) gl.deleteTexture(o.t);
+    if (o.depth) gl.deleteRenderbuffer(o.depth);
     table[i] = null;
+    unused.push(i);
   },
   gl_into(i, clear) {
     const o = i ? table[i] : { f: null, w: canvas.width, h: canvas.height };
-    gl.bindFramebuffer(gl.FRAMEBUFFER, o.f);
+    if (i && !o.f) {
+      o.f = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, o.f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, o.kind ? gl.COLOR_ATTACHMENT0 : gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, o.t ?? targetTexture(o), 0);
+      if (o.kind === 3) {
+        o.depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, o.depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, o.w, o.h);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, o.depth);
+      }
+    } else gl.bindFramebuffer(gl.FRAMEBUFFER, o.f);
     gl.viewport(0, 0, o.w, o.h);
     if (clear) { gl.clearColor(0.03, 0.022, 0.016, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
   },
   gl_resolve(a, b) {
-    const { f, w, h } = table[a];
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, f);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, table[b].f);
-    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    // The multisampled copy is finished with: never write it back to memory.
-    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+    // Temporal AA already integrates subpixel samples. Keep the single colour sample
+    // in place for bloom and tone mapping, and discard only the scene depth.
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH_ATTACHMENT]);
+    table[b].t = table[a].t;
+    table[b].shared = true;
   },
   gl_state(depth, add) {
     depth ? gl.enable(gl.DEPTH_TEST) : gl.disable(gl.DEPTH_TEST);
@@ -601,12 +607,22 @@ function status(seated, won, clock, round, focus, cursor) {
   $("skip").hidden = MODE !== 1 || desk.stage === 3;
   $("again").textContent = MODE !== 1 ? "Play again" : desk.stage < 3 ? `Bring in the ${DEVICES[desk.stage + 1]}` : "Unlock free patching";
 }
-// The canvas matches the screen's pixels, up to two per point; the scene is rendered at `scale` times
-// that and rebuilt at full size over successive frames. The scale steps down when 60 fps slips and
-// climbs back while it holds, waiting longer before each retry that failed. A phone has no fan: run
-// at its limit it heats up, slows down and stays slow, so there the scale stops well short of it.
-const GOAL = 60, HAND = matchMedia("(pointer: coarse)").matches, MOST = HAND ? 0.75 : 1, LEAST = HAND ? 0.4 : 0.5;
-let scale = 0, wait = 3, climbed = false, steady = 0, sized = "", inner = "", fine = 2, skip = 0;
+// Reconstruct at canvas resolution, but adjust the scene resolution to keep up
+// with the display. Leave thermal headroom on touch devices.
+const HAND = matchMedia("(pointer: coarse)").matches, MOST = HAND ? 0.75 : 1, LEAST = HAND ? 0.4 : 0.5;
+let goal = 60, scale = 0, wait = 2, climbed = false, steady = 0, sized = "", inner = "", fine = 2, skip = 0;
+const cadence = [], times = [];
+function observeRefresh(dt, idle) {
+  if (HAND || dt < 0.003 || dt > 0.04) return;
+  cadence.push(dt);
+  if (cadence.length < 24) return;
+  // The faster intervals reveal the refresh period even with missed frames.
+  // Only lower the estimate at rest, when the GPU cannot be the bottleneck.
+  cadence.sort((a, b) => a - b);
+  const hz = Math.min(240, Math.max(60, Math.round(0.2 / cadence[5]) * 5));
+  if (hz > goal || idle) goal = hz;
+  cadence.length = 0;
+}
 function fit() {
   const d = Math.min(devicePixelRatio || 1, fine);
   const w = Math.max(2, Math.round(canvas.clientWidth * d)), h = Math.max(2, Math.round(canvas.clientHeight * d));
@@ -619,17 +635,29 @@ function fit() {
   inner = `${a} × ${b} (${Math.round((scale * d * 100) / (devicePixelRatio || 1))}% of native)`;
   X.pb_resize(H, a, b, w, h);
   // Making new buffers holds up the next few frames, which says nothing about drawing speed.
+  times.length = 0;
   skip = 6;
   return true;
 }
-function pace(mid) {
-  if (mid > 1.2 / GOAL) {
-    if (climbed) wait = Math.min(wait * 3, 150);
+function pace(seconds, frames = 24) {
+  const load = seconds * goal;
+  if (load > 1.12) {
+    if (climbed) wait = Math.min(wait * 3, 60);
     climbed = false; steady = 0;
-    if (scale > LEAST) { scale = Math.max(LEAST, scale * Math.min(0.88, Math.sqrt(1 / GOAL / mid))); fit(); }
-    // Already at the bottom and far too slow: give up some sharpness too.
-    else if (HAND && mid > 0.04 && fine > 1.25) { fine -= 0.25; fit(); }
-  } else if (++steady >= wait && scale < MOST) { steady = 0; climbed = true; scale = Math.min(MOST, scale + 0.15); fit(); }
+    if (scale > LEAST) {
+      scale = Math.max(LEAST, scale * Math.min(0.9, 1 / Math.sqrt(load)));
+      fit();
+    } else if (HAND && seconds > 0.025 && fine > 1.25 && devicePixelRatio > 1.25) {
+      fine = Math.max(1.25, Math.min(fine, devicePixelRatio) - 0.25);
+      fit();
+    }
+  } else if (load > 1.05) {
+    steady = 0;
+  } else if (scale < MOST && (steady += seconds * frames) >= wait) {
+    steady = 0; climbed = true;
+    scale = Math.min(MOST, scale + 0.1);
+    fit();
+  }
 }
 
 // ---- meter -----------------------------------------------------------------
@@ -639,9 +667,9 @@ function meter() {
   if (n) {
     const mean = gaps.reduce((a, b) => a + b) / n, worst = Math.max(...gaps);
     const fps = Math.round(1 / mean);
-    f.dataset.level = fps >= GOAL * 0.95 ? "good" : fps >= GOAL * 0.6 ? "fair" : "poor";
+    f.dataset.level = fps >= goal * 0.95 ? "good" : fps >= goal * 0.6 ? "fair" : "poor";
     $("rate").textContent = `${fps} fps`;
-    $("detail").textContent = `goal ${GOAL}, slowest frame ${Math.round(worst * 1000)} ms\nscript ${(cpu / n).toFixed(1)} ms per frame\nrendering ${inner}`;
+    $("detail").textContent = `goal ${goal}, slowest frame ${Math.round(worst * 1000)} ms\nscript ${(cpu / n).toFixed(1)} ms per frame\nrendering ${inner}`;
   }
   $("rest").textContent = resting > 20 ? "resting" : "";
   gaps = []; cpu = 0; resting = 0;
@@ -671,7 +699,7 @@ async function main() {
   // Safari runs animation frames at half rate or less in an embedded page until the first click, but
   // still delivers mouse movement in full, so until then movement draws too. Speeds seen before the
   // click describe that limit, not this machine, and must not lower the quality.
-  let last = performance.now(), seen = 0, times = [], flowing = false;
+  let last = performance.now(), seen = 0, flowing = false, idle = 0;
   let awake = window.top === window;
   for (const e of ["pointerup", "keydown"]) addEventListener(e, () => { awake = true; }, true);
   canvas.addEventListener("pointermove", (e) => { send(0)(e); if (!awake && !window.pbTest && seen && performance.now() - last > 11) step(performance.now()); });
@@ -703,12 +731,15 @@ async function main() {
     if (drew && flowing && dt < 1) { gaps.push(dt); cpu += performance.now() - t0; if (skip > 0) skip--; else if (seen > 30 && awake) times.push(dt); }
     // A rested graphics chip needs a moment to get back up to speed.
     if (drew && !flowing) skip = Math.max(skip, 6);
-    if (!drew) resting++;
+    if (!drew) { resting++; idle++; }
+    else idle = 0;
+    if (awake) observeRefresh(dt, idle >= 24);
     flowing = !!drew;
     if (times.length >= 24 || (times.length >= 6 && times.at(-1) > 0.08)) {
-      const mid = times.sort((a, b) => a - b)[times.length >> 1];
-      times = [];
-      if (!window.pbTest) pace(mid);
+      // Count dropped frames, but let a single unrelated stall pass.
+      const mean = (times.reduce((a, b) => a + b) - Math.max(...times)) / (times.length - 1);
+      if (!window.pbTest) pace(mean, times.length);
+      times.length = 0;
     }
   };
   const tick = (now) => {

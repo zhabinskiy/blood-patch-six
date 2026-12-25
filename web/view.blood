@@ -1,4 +1,4 @@
-/// The renderer: soft-shadowed sun, ambient occlusion, a multisampled HDR pass, bloom, a touch of
+/// The renderer: soft-shadowed sun, ambient occlusion, an HDR scene pass, bloom, a touch of
 /// lens blur and tone mapping.
 namespace patchbay.web
 
@@ -59,6 +59,7 @@ pub struct View {
     shadow: u32
     w: u32
     h: u32
+    /// The host now shares this scene target's colour with hdr and uses temporal AA.
     msaa: u32
     hdr: u32
     depth: u32

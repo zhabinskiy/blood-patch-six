@@ -61,8 +61,23 @@ you choose devices from a hand of cards.
 | `core/` | The game itself, tested natively: rope physics (`cables`), rules, feel and camera (`play`), the devices (`units`, `devices`) and their music (`tracks`), the banner between rounds (`banner`), knobs and switches (`dials`), models (`mesh`, `parts`, `layout`), engraving and wood (`art`), and `sound`. |
 | `web/` | The browser side: the renderer (`view`), cable surface (`cord`), page exports (`exports`), browser imports (`gl`), GLSL (`shaders`), plus `host.js` and `page.html`. |
 
-The renderer lowers its resolution when it cannot hold 60 fps, and climbs back when it can. On phones it
-stays below full resolution, so they don't overheat and slow down. It stops drawing while nothing moves.
+## Rendering and performance
+
+The renderer uses temporal anti-aliasing. It combines samples across frames and stops drawing once
+the picture settles. On desktop, it estimates the display refresh rate from browser frame times
+and adjusts the scene resolution to keep up. Touch devices use a 60 fps target and a lower resolution
+ceiling to limit heat. The target controls resolution and does not cap the frame rate.
+
+To measure a repeatable cable drag, run this command with Node.js from the repository root.
+
+```bash
+node tests/benchmark.mjs
+```
+
+Open `build/benchmark.html` in the browser you want to test. Keep the tab visible and the pointer still.
+After a four-second warm-up, the test measures ten seconds of rendered frames. It reports average fps,
+95th percentile and worst frame times, output size and final scene resolution. Pass another built HTML
+file as an argument to test an earlier version. Use the same window size, display and browser for both.
 
 ## Licence
 
