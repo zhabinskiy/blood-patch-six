@@ -18,9 +18,9 @@ struct World {
 priv fn or_none(x: Option<u64>) -> i32 { if x is .Some(i) { i.to_i32() } else { -1 } }
 
 @export("pb_open")
-pub fn open(seed: u32, calm: u32, mode: u32) -> u64 needs { Gl } {
+pub fn open(seed: u32, calm: u32, mode: u32, mobile: u32) -> u64 needs { Gl } {
     let game = patchbay.Game.in_mode(seed, calm != 0, mode)
-    let view = View.new(game)
+    let view = View.new(game, mobile != 0)
     let w = World { game: move game, view: move view, ready: false, playing: Vec.filled(patchbay.parts_of(mode), false), set: [], live: true, drawn: [], now: [], stale: true }
     std.hot.box_new<World>(move w)
 }
@@ -128,13 +128,13 @@ pub fn frame(h: u64, dt: f32, draw: u32) -> u32 needs { Gl, Page } {
     drew
 }
 
-/// Clip-space spot of a plug's grip (`kind` 0), of the hole that wants it (1), of a control on the board (2), of hole `i` (3) or of device `i` (4), for play-tests.
+/// Clip-space spot of a plug's grip (`kind` 0), of the hole that wants it (1), of a control on the board (2), of hole `i` (3), device `i` (4) or mixer output `i` (5), for play-tests.
 @export("pb_probe")
 pub fn probe(h: u64, kind: u32, i: u32, axis: u32) -> f32 {
     let .Some(w) = std.hot.try_box_take<World>(h) else { return 0.0 }
     let l = w.game.leads[(i % 6).to_u64()]
     let slot = w.game.order.find_index({ c => c == i.to_u64() }) ?? 0
-    let p = if kind == 2 { patchbay.dial_seat(i.to_u64()).transform_point3(math.Vec3.new(0.0, if i < 9 { 0.6 } else { 0.3 }, 0.0)) } else if kind == 3 { w.game.mouth(i.to_u64()) } else if kind == 4 { w.game.unit_frame(i.to_u64()).transform_point3(math.Vec3.new(0.0, 1.0, 0.0)) } else if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
+    let p = if kind == 5 { patchbay.cable_exit(i.to_u64()).0 } else if kind == 2 { patchbay.dial_seat(i.to_u64()).transform_point3(math.Vec3.new(0.0, if i < 9 { 0.6 } else { 0.3 }, 0.0)) } else if kind == 3 { w.game.mouth(i.to_u64()) } else if kind == 4 { w.game.unit_frame(i.to_u64()).transform_point3(math.Vec3.new(0.0, 1.0, 0.0)) } else if kind == 0 { l.tip.add(l.up.scale(3.6)) } else { w.game.mouth(slot) }
     let s = w.game.project(p)
     std.hot.box_put<World>(h, move w)
     if axis == 0 { s.x } else { s.y }
@@ -164,4 +164,25 @@ pub fn sound(mode: u32, slot: u32) needs { Page } {
     let first = patchbay.SFX_COUNT
     let pcm = if slot < first { patchbay.effect(slot) } else if slot == first { patchbay.room() } else if slot == first + 1 { patchbay.drive_curve() } else { patchbay.part(mode, (slot - first - 2).to_u64()) }
     Page.pcm(slot, pcm)
+}
+
+@export("pb_phone")
+pub fn phone(h: u64, height: f32, focus: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    if w.game.phone.height != height { w.game.phone.initial = true }
+    w.game.phone.height = height
+    w.game.phone.focus = focus != 0
+    std.hot.box_put<World>(h, move w)
+}
+
+/// Cable, socket and whether the socket accepts the cable.
+@export("pb_target")
+pub fn target(h: u64, kind: u32) -> i32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return -1 }
+    let result = if kind == 0 { or_none(w.game.held) } else { or_none(w.game.aim) }
+    if kind == 2 && w.game.held is .Some(i) && w.game.aim is .Some(s) {
+        result = if w.game.order[s] == i || w.game.order[s] == patchbay.ANY { 1 } else { 0 }
+    }
+    std.hot.box_put<World>(h, move w)
+    result
 }

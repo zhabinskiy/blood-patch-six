@@ -77,6 +77,11 @@
     [data-mode="2"] #count { top: calc(max(12px, env(safe-area-inset-top)) + 6px); left: 50%; transform: translateX(-50%); font-size: 13px; } [data-mode="2"] #done { top: 130px; } }
   @media (max-width: 560px) { .bar { flex-wrap: wrap; } #hint { order: -1; flex-basis: 100%; min-height: 1.4em; } #done { bottom: 112px; } [data-mode="1"] #done { bottom: 84px; } }
   @media (max-width: 380px) { [data-mode="1"] #done button { font-size: 14px; padding: 0 10px; } }
+  @media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+    [data-mode="1"] .bar { font-size: 13px; padding-block: 0 max(5px, env(safe-area-inset-bottom)); }
+    [data-mode="1"] #hint { position: fixed; right: max(12px, env(safe-area-inset-right)); width: 105px; top: 54px; text-align: right; text-shadow: 0 1px 4px #000; }
+    [data-mode="1"] #done { bottom: max(14px, env(safe-area-inset-bottom)); }
+  }
   @media (prefers-reduced-motion: reduce) { #done, [data-mode="1"] #done { animation: none; } }
 </style>
 </head>

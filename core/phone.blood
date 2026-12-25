@@ -1,0 +1,86 @@
+namespace patchbay
+
+/// Touch tolerances use CSS pixels at every render scale.
+pub struct Phone {
+    pub height: f32 = 0.0
+    pub focus: bool = false
+    pub initial: bool = true
+    pub zoom: f32 = 1.0
+    pub scale: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub fn Game.frame_phone(mut g: Game, dt: f32) {
+    let tall = g.aspect < 1.0
+    let single = g.stage == 0
+    let close = g.phone.focus && !g.calm
+    let zoom: f32 = if tall {
+        if !single { 1.0 } else if close { 1.86 } else { 1.23 }
+    } else { 1.03 }
+    let x: f32 = 0.0
+    let y: f32 = if tall { 0.0 } else { 0.06 }
+    let scale: f32 = 1.0
+    if close && g.held is .Some(_) {
+        if single {
+            zoom = if tall { 2.36 } else { 1.60 }
+            let m = view_of(g.dist / zoom, 0.0, g.pitch, g.aspect, 0.0)
+            let p = m.mul_vec4(math.Vec4.new(0.0, 2.5, BOX_Z + 0.9, 1.0))
+            y = -p.y / p.w - 0.20
+        } else if g.down && g.travel > 0.0 {
+            // Magnify around the pointer. A socket under the finger stays there
+            // as the lens closes in. Tap-to-patch keeps the entire rack visible.
+            let travel_px = g.travel * g.phone.height * 0.5
+            scale += std.f32.smoothstep(0.0, 42.0, travel_px) * if tall { 0.78 } else { 0.42 }
+            x = (1.0 - scale) * std.f32.clamp(g.mx, -1.0, 1.0)
+            y = y * scale + (1.0 - scale) * std.f32.clamp(g.my, -1.0, 1.0)
+        }
+    }
+    let t = if g.calm || g.phone.initial { 1.0f32 } else { 1.0 - std.f32.exp(-dt * 12.0) }
+    g.phone.zoom = std.f32.lerp(g.phone.zoom, zoom, t)
+    let follow = if scale > 1.0 && !g.phone.initial { 1.0 - std.f32.exp(-dt * 20.0) } else { t }
+    g.phone.scale = std.f32.lerp(g.phone.scale, scale, follow)
+    g.phone.x = std.f32.lerp(g.phone.x, x, follow)
+    g.phone.y = std.f32.lerp(g.phone.y, y, follow)
+    g.phone.initial = false
+    g.ray = g.ray_at(g.mx, g.my)
+}
+
+priv fn Game.miss_px(g: Game, p: math.Vec3) -> f32 {
+    let s = g.project(p)
+    math.Vec2.new((s.x - g.mx) * g.aspect, s.y - g.my).length() * g.phone.height * 0.5
+}
+
+/// The mixer ends stay accessible even when the loose ends are outside a close crop.
+pub fn Game.output_under(g: Game) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score: f32 = 22.0
+    for i in 0u64..CABLES {
+        if !(g.leads[i].mode is .Loose | .Seated) { continue }
+        let (p, dir) = cable_exit(i)
+        let label = panel_frame().transform_point3(math.Vec3.new(column(i, BOARD_PITCH), 0.0, -0.35))
+        let d = g.miss_px(label)
+        for k in [0.0f32, 1.7, 3.55] { d = std.f32.min(d, g.miss_px(p.sub(dir.scale(k)))) }
+        if d < score {
+            score = d
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+pub fn Game.socket_under(g: Game, i: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score: f32 = 22.0
+    for s in 0u64..g.order.len() {
+        if !g.units[g.owner(s).0].live || g.taken(s) || g.order[s] == SHUT { continue }
+        let keep: f32 = if g.aim is .Some(a) && a == s { 6.0 } else { 0.0 }
+        let bonus: f32 = if g.order[s] == i { 12.0 } else { 0.0 }
+        let d = g.miss_px(g.mouth(s)) - keep - bonus
+        if d < score {
+            score = d
+            best = .Some(s)
+        }
+    }
+    best
+}

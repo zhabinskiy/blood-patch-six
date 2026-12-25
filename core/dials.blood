@@ -208,7 +208,7 @@ pub fn Game.dial_in_reach(g: Game, reach: f32) -> Option<u64> {
 }
 
 pub fn Game.dials_move(mut g: Game, dt: f32) {
-    g.hover_dial = if g.held is .None && !g.down { g.dial_in_reach(0.0) } else { .None }
+    g.hover_dial = if g.phone.height == 0.0 && g.held is .None && !g.down { g.dial_in_reach(0.0) } else { .None }
     let recalling = g.recall_t < RECALL_TIME
     g.recall_t += dt
     g.whirr_t += dt

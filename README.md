@@ -24,6 +24,10 @@ model, texture or audio files: the models, textures and sounds are all generated
 | Patch freely | Finish all four rounds, or press **Skip to free patching** after any of them. Any cable then fits any hole. |
 | Find the blends | In free patching, share the cables between exactly two devices. Each pair has its own extra layer. |
 
+On a phone, drag a cable or its coloured mixer output directly onto the matching socket.
+You can also tap the colour and then the socket. The camera moves closer to the first box
+and follows your drag when more devices arrive. Reduced motion keeps the camera still.
+
 The speaker button turns sound on and off. The counter in the top left shows the frame rate; click it
 for details about rendering and audio. The game needs a browser with WebGL 2, and works with touch.
 
@@ -66,8 +70,10 @@ you choose devices from a hand of cards.
 
 The renderer uses temporal anti-aliasing. It combines samples across frames and stops drawing once
 the picture settles. On desktop, it estimates the display refresh rate from browser frame times
-and adjusts the scene resolution to keep up. Touch devices use a 60 fps target and a lower resolution
-ceiling to limit heat. The target controls resolution and does not cap the frame rate.
+and adjusts the scene resolution to keep up. On phones, the game limits rendering to 30 fps, holds
+resolution steady for each viewport size and prepares audio as devices arrive.
+
+Run `node tests/mobile.mjs` after building to test the compiled game in portrait and landscape.
 
 To measure a repeatable cable drag, run this command with Node.js from the repository root.
 

@@ -91,7 +91,8 @@ priv fn shapes(g: patchbay.Game, plain: bool) -> Shapes needs { Gl } {
     }
 }
 
-pub fn View.new(g: patchbay.Game) -> View needs { Gl } {
+pub fn View.new(g: patchbay.Game, mobile: bool) -> View needs { Gl } {
+    let shadow_size = if mobile { SHADOW / 2 } else { SHADOW }
     View {
         scene: build(SCENE_VS, SCENE_FS), cord: build(CORD_VS, CORD_FS)
         scene_depth: build(SCENE_VS, DEPTH_FS), cord_depth: build(CORD_VS, DEPTH_FS)
@@ -99,7 +100,7 @@ pub fn View.new(g: patchbay.Game) -> View needs { Gl } {
         down: build(FULL_VS, DOWN_FS), up: build(FULL_VS, UP_FS), last: build(FULL_VS, FINAL_FS), time: build(FULL_VS, TIME_FS), out: build(FULL_VS, OUT_FS), past: [], old: 0, prev: math.Mat4.IDENTITY, still: 0, fresh: true, tick: 0, spots: [], stir: Vec.filled(patchbay.CABLES, 0.0), ldr: 0, screen_w: 0, screen_h: 0
         fine: shapes(g, false), plain: shapes(g, true)
         atlas: 0, lids: 0, wood: 0, wood_n: 0, nut: 0, nut_n: 0
-        curve: 0, shadow: Gl.target(SHADOW, SHADOW, 0)
+        curve: 0, shadow: Gl.target(shadow_size, shadow_size, 0)
         w: 0, h: 0, msaa: 0, hdr: 0, depth: 0, ao_a: 0, ao_b: 0, soft: 0, downs: [], ups: [], rows: [], dots: []
     }
 }

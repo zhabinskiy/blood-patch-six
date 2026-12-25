@@ -2,6 +2,8 @@
 // Game logic, physics, modelling, rendering order and sound synthesis all live in the Blood module.
 const $ = (id) => document.getElementById(id);
 const canvas = $("view");
+const HAND = matchMedia("(pointer: coarse)").matches;
+const MOBILE = MODE === 1 && HAND;
 const bytes = Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0));
 let X, H = 0n;
 const mem = {
@@ -13,7 +15,7 @@ const utf8 = new TextDecoder();
 const text = (p, n) => utf8.decode(mem.u8(p, n));
 
 // ---- WebGL -----------------------------------------------------------------
-const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false, powerPreference: "high-performance" });
+const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false, powerPreference: MOBILE ? "default" : "high-performance" });
 if (gl) { gl.getExtension("EXT_color_buffer_float"); gl.getExtension("EXT_color_buffer_half_float"); gl.getExtension("OES_texture_float_linear"); }
 const table = [null], unused = [];
 function keep(o) {
@@ -186,10 +188,16 @@ const DEVICES = ["PS-6", "TB-2", "FRE-3", "01T", "BRK-7"], TEMPO = MODE === 2 ? 
 let set = null, fx = null, turning = true, lag = 0, tempo = 92, afresh = false;
 const STILL = 0.02;
 // Music is kept as 16-bit and turned into a playable buffer only while it is heard.
-const short = (s) => Int16Array.from(s, (x) => Math.max(-1, Math.min(1, x)) * 32767);
+const short = (s) => {
+  // Avoid materialising a million boxed samples per loop via TypedArray.from.
+  const out = new Int16Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = Math.max(-1, Math.min(1, s[i])) * 32767;
+  return out;
+};
 const ready = () => pcm.reduce((n) => n + 1, 0);
 let crew = [], spare = false;
-const jobs = Array.from({ length: TOTAL }, (_, i) => i).filter((i) => i !== CURVE);
+let requested = MOBILE ? FIRST + 6 : TOTAL;
+const jobs = Array.from({ length: requested }, (_, i) => i).filter((i) => i !== CURVE);
 function sooner(device) {
   if (MODE !== 2) return;
   const from = FIRST + device * 6, mine = jobs.filter((i) => i >= from && i < from + 6);
@@ -201,7 +209,7 @@ function take(id, s) {
   if (pcm[id]) return;
   pcm[id] = s;
   if (ac) id < FIRST ? load(id) : levels[id - FIRST] && mix(id - FIRST);
-  if (ready() === TOTAL) { crew.forEach((w) => w.terminate()); crew = []; }
+  if (ready() === requested) { crew.forEach((w) => w.terminate()); crew = []; }
 }
 // Sounds are rendered off the main thread, two or three at once. If a browser refuses the workers,
 // the page renders them itself, one per pause, so the game is never silent.
@@ -222,7 +230,7 @@ function render() {
         postMessage({});
       };
       onunhandledrejection = (e) => { throw e.reason; };`], { type: "text/javascript" }));
-    const hands = Math.max(1, Math.min(MODE ? 3 : 1, (navigator.hardwareConcurrency || 4) - 1));
+    const hands = MOBILE ? 1 : Math.max(1, Math.min(MODE ? 3 : 1, (navigator.hardwareConcurrency || 4) - 1));
     for (let k = 0; k < hands; k++) {
       const w = new Worker(url);
       w.onmessage = ({ data }) => { if (jobs.length) w.postMessage(jobs.shift()); if (data.s) take(data.id, data.s); };
@@ -230,10 +238,13 @@ function render() {
       w.postMessage(bytes);
       crew.push(w);
     }
-    let had = 0;
+    URL.revokeObjectURL(url);
+    if (MOBILE) return;
+    let had = ready();
     const watch = setInterval(() => {
       const n = ready();
-      if (n === TOTAL || spare) return clearInterval(watch);
+      if (n === requested || spare) return clearInterval(watch);
+      if (document.hidden) return;
       if (n === had) fallback();
       had = n;
     }, 6000);
@@ -243,10 +254,10 @@ function fallback() {
   if (spare) return;
   spare = true;
   crew.forEach((w) => w.terminate()); crew = [];
-  for (let i = 0; i < TOTAL; i++) if (!pcm[i] && !jobs.includes(i)) jobs.push(i);
+  for (let i = 0; i < requested; i++) if (!pcm[i] && !jobs.includes(i)) jobs.push(i);
   const next = () => {
     while (jobs.length && pcm[jobs[0]]) jobs.shift();
-    if (!jobs.length) return;
+    if (!jobs.length) { if (MOBILE) spare = false; return; }
     X.pb_sound(MODE, jobs.shift());
     setTimeout(next, 60);
   };
@@ -342,7 +353,7 @@ function rouse(kind) {
 }
 let loudest = 0;
 function heard() {
-  const done = `${ready()} of ${TOTAL} sounds ready${spare ? " (made on page)" : ""}`;
+  const done = `${ready()} of ${requested} sounds ready${spare ? " (made on page)" : ""}`;
   if (!ac) return `${done}\naudio starts on your first click`;
   const x = new Float32Array(ear.fftSize);
   ear.getFloatTimeDomainData(x);
@@ -464,6 +475,14 @@ function arrange([stage, free, blend, on, card, coming]) {
   }
   if (card >= 0 && card !== desk.card) sooner(card);
   desk = { stage, free, blend, on, card, coming };
+  if (MOBILE) {
+    // The rack adds parts in order. Leave unopened devices and blends out of memory.
+    const end = free ? TOTAL : FIRST + [6, 8, 11, 14][stage];
+    if (end > requested) {
+      while (requested < end) jobs.push(requested++);
+      if (!crew.length && !spare) queueMicrotask(render);
+    }
+  }
 }
 function hint(seated, won, round, focus, cursor) {
   const { stage, free, blend, on, card, coming } = desk, name = NAMES[focus];
@@ -472,11 +491,16 @@ function hint(seated, won, round, focus, cursor) {
   if (coming >= 0) return `Here comes the ${DEVICES[coming]}: ${GENRES[coming]}`;
   if (quiet && (seated || won) && focus < 0) return quiet === 1 ? "The mixer is muted" : "The mixer is switched off";
   if (won) return "";
+  if (MOBILE && focus >= 0 && cursor === 2) {
+    const goal = free ? "an open socket" : "the " + name.toLowerCase() + " socket";
+    return (finger ? "Drag to " : "Tap ") + goal;
+  }
   if (focus >= 0) return cursor !== 2 ? `${name} cable` : free ? `${name}: any open hole will do` : `${name}: click the ${name.toLowerCase()} hole`;
   if (blend >= 0) return `${BLENDS[blend][0]}: ${DEVICES[BLENDS[blend][1]]} and ${DEVICES[BLENDS[blend][2]]} blended`;
   if (seated) return "";
   if (free) return "Any cable fits any hole now. Share them between two devices to find a blend";
   if (MODE === 2) return "Match the cables to the holes, or play another device from your hand";
+  if (MOBILE && !stage) return "Drag a cable or tap its colour, then tap a socket";
   if (stage) return `Match the colours again. The ${DEVICES[stage]} has holes too`;
   return round ? "The holes have moved. Match the colours again." : "Pick up a cable and match its colour on the box";
 }
@@ -504,8 +528,8 @@ function status(seated, won, clock, round, focus, cursor) {
 }
 // Reconstruct at canvas resolution, but adjust the scene resolution to keep up
 // with the display. Leave thermal headroom on touch devices.
-const HAND = matchMedia("(pointer: coarse)").matches, MOST = HAND ? 0.75 : 1, LEAST = HAND ? 0.4 : 0.5;
-let goal = 60, scale = 0, wait = 2, climbed = false, steady = 0, sized = "", inner = "", fine = 2, skip = 0;
+const MOST = HAND ? 0.75 : 1, LEAST = HAND ? 0.4 : 0.5;
+let goal = MOBILE ? 30 : 60, scale = MOBILE ? 0.75 : 0, wait = 2, climbed = false, steady = 0, sized = "", inner = "", fine = MOBILE ? 1.5 : 2, skip = 0;
 const cadence = [], times = [];
 function observeRefresh(dt, idle) {
   if (HAND || dt < 0.003 || dt > 0.04) return;
@@ -519,7 +543,10 @@ function observeRefresh(dt, idle) {
   cadence.length = 0;
 }
 function fit() {
-  const d = Math.min(devicePixelRatio || 1, fine);
+  // Keep a fixed scene size during playback. Reallocating every render target
+  // while the GPU is busy can temporarily require both sets of buffers.
+  const limit = MOBILE ? Math.sqrt(900000 / (canvas.clientWidth * canvas.clientHeight)) : Infinity;
+  const d = Math.min(devicePixelRatio || 1, fine, limit);
   const w = Math.max(2, Math.round(canvas.clientWidth * d)), h = Math.max(2, Math.round(canvas.clientHeight * d));
   scale ||= Math.max(LEAST, Math.min(MOST, d < 1.75 ? 1 : 0.7, Math.sqrt(3e6 / (w * h))));
   const key = [w, h, scale].join();
@@ -529,6 +556,10 @@ function fit() {
   const a = Math.round(w * scale), b = Math.round(h * scale);
   inner = `${a} × ${b} (${Math.round((scale * d * 100) / (devicePixelRatio || 1))}% of native)`;
   X.pb_resize(H, a, b, w, h);
+  if (MOBILE) {
+    if (finger) cancelFinger();
+    X.pb_phone(H, canvas.clientHeight, motionPreference.matches ? 0 : 1);
+  }
   // Making new buffers holds up the next few frames, which says nothing about drawing speed.
   times.length = 0;
   skip = 6;
@@ -570,23 +601,64 @@ function meter() {
   gaps = []; cpu = 0; resting = 0;
   $("audio").textContent = heard();
 }
-// Fingers cover what they hold, so touch aims a little above the fingertip.
-const send = (kind) => (e) => {
-  const r = canvas.getBoundingClientRect(), touch = e.pointerType === "touch";
-  const lift = touch && kind !== 1 ? 34 : 0;
+const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+let finger = null;
+function point(kind, e) {
+  const r = canvas.getBoundingClientRect(), touch = MOBILE || e.pointerType === "touch";
+  const lift = !MOBILE && touch && kind !== 1 ? 34 : 0;
   X.pb_pointer(H, kind, ((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - lift - r.top) / r.height) * 2, touch ? 0.9 : 0.25);
-};
+}
+function cancelFinger() {
+  if (!finger) return;
+  X.pb_pointer(H, 3, 0, 0, 0.9);
+  finger = null;
+  shown = "";
+}
+function touchControls() {
+  const move = e => {
+    if (finger?.id !== e.pointerId) return;
+    // Filter tap jitter on plugs while allowing fine knob adjustments.
+    if (finger.tap && Math.hypot(e.clientX - finger.x, e.clientY - finger.y) < 7) return;
+    finger.tap = false;
+    point(0, e);
+  };
+  canvas.onpointerdown = e => {
+    if (finger || e.button || !e.isPrimary) return;
+    canvas.setPointerCapture(e.pointerId);
+    point(1, e);
+    finger = { id: e.pointerId, x: e.clientX, y: e.clientY, tap: X.pb_target(H, 0) >= 0 };
+    shown = "";
+  };
+  canvas.onpointermove = move;
+  canvas.onpointerup = e => {
+    if (finger?.id !== e.pointerId) return;
+    move(e);
+    point(2, e);
+    finger = null;
+    shown = "";
+  };
+  canvas.onpointercancel = canvas.onlostpointercapture = e => {
+    if (finger?.id === e.pointerId) cancelFinger();
+  };
+  addEventListener("blur", cancelFinger);
+  motionPreference.onchange = () => X.pb_phone(H, canvas.clientHeight, motionPreference.matches ? 0 : 1);
+}
 function fail(m) { $("load").hidden = false; $("load").textContent = m; }
 
 async function main() {
   if (!gl) return fail("This game needs WebGL 2, which this browser has turned off.");
+  if (MOBILE) canvas.addEventListener("webglcontextlost", () => {
+    crew.forEach(w => w.terminate());
+    ac?.suspend().catch(() => {});
+    fail("The graphics session stopped. Close this tab before trying again.");
+  }, { once: true });
   const m = await WebAssembly.instantiate(bytes, { env });
   X = m.instance.exports; X.__wasm_call_ctors?.();
   X.pb_sound(MODE, CURVE);
-  render();
+  if (!MOBILE) render();
   const pause = () => new Promise((r) => setTimeout(r));
   await pause();
-  H = X.pb_open((Date.now() & 0x7fffffff) | 1, matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0, MODE);
+  H = X.pb_open((Date.now() & 0x7fffffff) | 1, motionPreference.matches ? 1 : 0, MODE, MOBILE ? 1 : 0);
   for (let i = 0; i < (MODE ? 4 : 3); i++) { await pause(); X.pb_bake(H, i); }
   fit();
   // Resizing clears a canvas, so repaint before the browser shows it.
@@ -597,14 +669,19 @@ async function main() {
   let last = performance.now(), seen = 0, flowing = false, idle = 0;
   let awake = window.top === window;
   for (const e of ["pointerup", "keydown"]) addEventListener(e, () => { awake = true; }, true);
-  canvas.addEventListener("pointermove", (e) => { send(0)(e); if (!awake && !window.pbTest && seen && performance.now() - last > 11) step(performance.now()); });
-  canvas.addEventListener("pointerdown", (e) => { if (e.button) return; canvas.setPointerCapture(e.pointerId); send(1)(e); });
-  canvas.addEventListener("pointerup", (e) => { if (!e.button) { if (e.pointerType !== "touch") send(0)(e); send(2)(e); } });
-  canvas.addEventListener("pointercancel", send(3));
+  if (MOBILE) {
+    render();
+    touchControls();
+  } else {
+    canvas.addEventListener("pointermove", (e) => { point(0, e); if (!awake && !window.pbTest && seen && performance.now() - last > 11) step(performance.now()); });
+    canvas.addEventListener("pointerdown", (e) => { if (e.button) return; canvas.setPointerCapture(e.pointerId); point(1, e); });
+    canvas.addEventListener("pointerup", (e) => { if (!e.button) { if (e.pointerType !== "touch") point(0, e); point(2, e); } });
+    canvas.addEventListener("pointercancel", e => point(3, e));
+  }
   $("again").addEventListener("click", () => X.pb_deal(H));
   $("stage").addEventListener("click", () => X.pb_deal(H));
   // The device follows the pointer over the whole panel, buttons included.
-  $("done").addEventListener("pointermove", send(0));
+  $("done").addEventListener("pointermove", e => point(0, e));
   $("skip").addEventListener("click", () => X.pb_unlock(H));
   $("sound").addEventListener("click", () => {
     muted = !muted;
@@ -623,12 +700,12 @@ async function main() {
     const t0 = performance.now(), drew = X.pb_frame(H, dt, 1);
     if (seen++ === 0) { $("load").hidden = true; setInterval(meter, 1000); }
     // Only gaps between two drawn frames say anything about speed; a still picture is not redrawn.
-    if (drew && flowing && dt < 1) { gaps.push(dt); cpu += performance.now() - t0; if (skip > 0) skip--; else if (seen > 30 && awake) times.push(dt); }
+    if (drew && flowing && dt < 1) { gaps.push(dt); cpu += performance.now() - t0; if (skip > 0) skip--; else if (!MOBILE && seen > 30 && awake) times.push(dt); }
     // A rested graphics chip needs a moment to get back up to speed.
     if (drew && !flowing) skip = Math.max(skip, 6);
     if (!drew) { resting++; idle++; }
     else idle = 0;
-    if (awake) observeRefresh(dt, idle >= 24);
+    if (!MOBILE && awake) observeRefresh(dt, idle >= 24);
     flowing = !!drew;
     if (times.length >= 24 || (times.length >= 6 && times.at(-1) > 0.08)) {
       // Count dropped frames, but let a single unrelated stall pass.
@@ -637,8 +714,16 @@ async function main() {
       times.length = 0;
     }
   };
+  let nextFrame = 0;
   const tick = (now) => {
-    if (awake || !seen || now - last > 6) step(now);
+    if (MOBILE) {
+      if (gl.isContextLost()) return;
+      if (!document.hidden && now >= nextFrame - 1) {
+        step(now);
+        const interval = 1000 / goal;
+        nextFrame = now - nextFrame > interval ? now + interval : nextFrame + interval;
+      }
+    } else if (awake || !seen || now - last > 6) step(now);
     if (!window.pbTest) requestAnimationFrame(tick);
   };
   $("fps").addEventListener("click", () => { const d = $("more"); d.hidden = !d.hidden; $("fps").setAttribute("aria-expanded", String(!d.hidden)); });

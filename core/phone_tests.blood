@@ -1,0 +1,61 @@
+namespace patchbay
+
+priv fn settle_phone(mut g: Game) {
+    for k in 0u32..15 { g.update(0.05) }
+}
+
+priv fn patch_phone(tall: bool) {
+    let g = Game.in_mode(5, false, RACK)
+    g.touch = true
+    g.phone.height = if tall { 844.0 } else { 390.0 }
+    g.resize(if tall { 390.0 / 844.0 } else { 844.0 / 390.0 })
+    for round in 0u64..4 {
+        for i in 0u64..CABLES {
+            g.phone.focus = i % 2 == 0
+            settle_phone(mut g)
+            let label = panel_frame().transform_point3(math.Vec3.new(column(i, BOARD_PITCH), 0.0, -0.35))
+            let a = g.project(label)
+            assert a.x.abs() < 0.95 && a.y.abs() < 0.95
+            g.press(a.x, a.y, 0.9)
+            assert (g.held ?? 99) == i
+            if !g.phone.focus { g.lift() }
+            settle_phone(mut g)
+            let s = g.order.find_index({ c => c == i }) ?? 0
+            let b = g.project(g.mouth(s))
+            assert b.x.abs() < 0.95 && b.y.abs() < 0.95
+            if g.phone.focus {
+                // No intervening frame before release.
+                g.point(b.x, b.y - 24.0 / g.phone.height)
+            } else {
+                g.press(b.x, b.y, 0.9)
+            }
+            g.lift()
+            settle_phone(mut g)
+            assert g.leads[i].mode is .Seated && g.leads[i].slot == s
+        }
+        assert g.won
+        g.next()
+        for k in 0u32..7 { settle_phone(mut g) }
+    }
+    assert g.free
+}
+
+test "phone mixer pickups and releases reach every device in portrait" { patch_phone(true) }
+test "phone mixer pickups and releases reach every device in landscape" { patch_phone(false) }
+
+test "phone reduced motion holds the camera still and cancellation clears the target" {
+    let g = Game.in_mode(3, true, RACK)
+    g.phone.height = 844.0
+    g.phone.focus = true
+    g.resize(390.0 / 844.0)
+    settle_phone(mut g)
+    let a = g.project(cable_exit(1).0)
+    let b = g.project(g.mouth(1))
+    g.press(a.x, a.y, 0.9)
+    g.point(b.x, b.y)
+    settle_phone(mut g)
+    assert (g.aim ?? 99) == 1
+    assert g.project(g.mouth(1)).distance(b) < 0.001
+    g.cancel()
+    assert g.aim is .None && g.held is .None && g.seated() == 0
+}

@@ -64,6 +64,7 @@ pub struct Game {
     swap_t: f32
     pub card: Option<u64>
     pub touch: bool
+    pub phone: Phone = Phone {}
     pub banner: Banner
     /// The colour each hole wants, or `ANY`, or `SHUT`.
     pub order: Vec<u64>
@@ -106,13 +107,13 @@ pub struct Game {
     pitch: f32
     aspect: f32
     ray: math.Ray
-    down: bool
+    pub down: bool
     down_t: f32
     down_x: f32
     down_y: f32
     mx: f32
     my: f32
-    travel: f32
+    pub travel: f32
     fresh: bool
     pub dealing: bool
     acc: f32
@@ -126,7 +127,7 @@ priv const SWING: motion.Spring = motion.Spring { duration: 0.46, bounce: 0.42 }
 pub const FLINCH: motion.Spring = motion.Spring { duration: 0.26, bounce: 0.45 }
 priv const GLOW: motion.Spring = motion.Spring { duration: 0.22, bounce: 0.0 }
 
-pub const EYE: u64 = 13
+pub const EYE: u64 = 16
 priv const POP: f32 = 0.09
 priv const LOB: f32 = 0.46
 priv const HOVER_Y: f32 = 6.5
@@ -191,7 +192,7 @@ pub fn Game.mouth(g: Game, slot: u64) -> math.Vec3 {
     g.unit_frame(u).transform_point3(math.Vec3.new(s.holes[k].x, s.h + JACK_RISE, s.holes[k].y))
 }
 
-priv fn Game.taken(g: Game, slot: u64) -> bool {
+pub fn Game.taken(g: Game, slot: u64) -> bool {
     for l in g.leads {
         if (l.mode is .Seated | .Plunge | .Hang) && l.slot == slot { return true }
     }
@@ -218,7 +219,7 @@ pub const FOV: f32 = 0.50
 /// How far the picture is shifted up to leave room for the hand.
 pub const LENS: f32 = 0.20
 
-priv fn view_of(dist: f32, yaw: f32, pitch: f32, aspect: f32, lens: f32) -> math.Mat4 {
+pub fn view_of(dist: f32, yaw: f32, pitch: f32, aspect: f32, lens: f32) -> math.Mat4 {
     let (eye, look) = eye_at(dist, yaw, pitch)
     math.Mat4.from_translation(math.Vec3.new(0.0, lens, 0.0)).mul(math.Mat4.perspective_rh_no(FOV, aspect, 8.0, 260.0)).mul(math.Mat4.look_at_rh(eye, look, math.Vec3.Y))
 }
@@ -249,11 +250,18 @@ pub fn Game.resize(mut g: Game, aspect: f32) {
 }
 
 priv fn Game.lens(g: Game) -> f32 { if g.mode == HAND { LENS } else { 0.0 } }
-pub fn Game.eye(g: Game) -> math.Vec3 { eye_at(g.dist - g.kick.x, g.look_x.x, g.pitch + g.look_y.x).0 }
-pub fn Game.view(g: Game) -> math.Mat4 { view_of(g.dist - g.kick.x, g.look_x.x, g.pitch + g.look_y.x, g.aspect, g.lens()) }
-pub fn Game.focus(g: Game) -> f32 { g.dist - 1.0 }
+pub fn Game.distance(g: Game) -> f32 { g.dist / g.phone.zoom - g.kick.x }
+pub fn Game.eye(g: Game) -> math.Vec3 { eye_at(g.distance(), g.look_x.x, g.pitch + g.look_y.x).0 }
+pub fn Game.view(g: Game) -> math.Mat4 {
+    let m = view_of(g.distance(), g.look_x.x, g.pitch + g.look_y.x, g.aspect, g.lens())
+    if g.phone.height == 0.0 { return m }
+    let crop = math.Mat4.from_scale(math.Vec3.new(g.phone.scale, g.phone.scale, 1.0))
+    let offset = math.Mat4.from_translation(math.Vec3.new(g.phone.x, g.phone.y, 0.0))
+    offset.mul(crop).mul(m)
+}
+pub fn Game.focus(g: Game) -> f32 { g.dist / g.phone.zoom - 1.0 }
 
-priv fn Game.ray_at(g: Game, x: f32, y: f32) -> math.Ray {
+pub fn Game.ray_at(g: Game, x: f32, y: f32) -> math.Ray {
     let inv = g.view().try_inverse() ?? math.Mat4.IDENTITY
     let a = inv.mul_vec4(math.Vec4.new(x, y, -1.0, 1.0))
     let b = inv.mul_vec4(math.Vec4.new(x, y, 1.0, 1.0))
@@ -305,6 +313,10 @@ pub fn Game.press(mut g: Game, x: f32, y: f32, reach: f32) {
         if g.aim is .Some(s) { g.push_in(i, s) }
         return
     }
+    if g.phone.height > 0.0 && g.output_under() is .Some(i) {
+        g.grab(i)
+        return
+    }
     if g.under(reach) is .Some(i) { g.grab(i) }
 }
 
@@ -316,6 +328,7 @@ pub fn Game.lift(mut g: Game) {
     // A quick click keeps the plug on the pointer; a drag, or a second click, lets it go here.
     let click = g.time - g.down_t < 0.30 && g.travel < 0.05
     if g.fresh && click { return }
+    if g.phone.height > 0.0 { g.seek(i) }
     if g.aim is .Some(s) { g.push_in(i, s) } else { g.let_go(i) }
 }
 
@@ -413,6 +426,7 @@ priv fn Game.let_go(mut g: Game, i: u64) {
 pub fn Game.update(mut g: Game, step: f32) {
     let dt = std.f32.clamp(step, 0.0, 0.05)
     g.time += dt
+    if g.phone.height > 0.0 { g.frame_phone(dt) }
     if g.started && !g.won { g.clock += dt }
     let was: Vec<Lead> = g.leads.clone()
     for i in 0u64..CABLES {
@@ -488,17 +502,21 @@ priv fn Game.seek(mut g: Game, i: u64) {
         g.aim = .None
         return
     }
-    let far = g.ray.at(250.0)
-    for s in 0u64..g.order.len() {
-        if !g.units[g.owner(s).0].live || g.taken(s) { continue }
-        let h = g.mouth(s)
-        let near = math.closest_seg_seg(g.ray.origin, far, h, h.add(math.Vec3.new(0.0, 4.4, 0.0)))
-        // Whichever hole already has the plug holds on a little longer.
-        let keep: f32 = if g.aim is .Some(a) && a == s { 0.35 } else { 0.0 }
-        let d = near.point_a.distance(near.point_b) - keep
-        if d < score {
-            score = d
-            best = .Some(s)
+    if g.phone.height > 0.0 {
+        best = g.socket_under(i)
+    } else {
+        let far = g.ray.at(250.0)
+        for s in 0u64..g.order.len() {
+            if !g.units[g.owner(s).0].live || g.taken(s) { continue }
+            let h = g.mouth(s)
+            let near = math.closest_seg_seg(g.ray.origin, far, h, h.add(math.Vec3.new(0.0, 4.4, 0.0)))
+            // Whichever hole already has the plug holds on a little longer.
+            let keep: f32 = if g.aim is .Some(a) && a == s { 0.35 } else { 0.0 }
+            let d = near.point_a.distance(near.point_b) - keep
+            if d < score {
+                score = d
+                best = .Some(s)
+            }
         }
     }
     if best is .Some(s) && !(g.aim is .Some(a) && a == s) {
@@ -687,7 +705,7 @@ priv fn Game.sit(mut g: Game, i: u64) {
 pub fn Game.visible(g: Game, mut out: Vec<f32>) {
     out.clear()
     let e = g.eye()
-    for x in [e.x, e.y, e.z, g.banner.open.x] { out.push(x) }
+    for x in [e.x, e.y, e.z, g.phone.scale * 100.0, g.phone.x * 100.0, g.phone.y * 100.0, g.banner.open.x] { out.push(x) }
     let shown = if g.star() is .Some(i) { g.star_frame(i) } else { math.Transform.IDENTITY }
     for v in [shown.x_axis, shown.y_axis, shown.translation] { for x in [v.x, v.y, v.z] { out.push(x) } }
     for p in g.cables.p {
@@ -807,7 +825,7 @@ priv fn Game.ambient(mut g: Game, dt: f32) {
     g.units_move(dt)
     if g.mode == RACK { g.mingle() }
     motion.advance(mut g.kick, motion.Spring { duration: 0.34, bounce: 0.30 }, dt, 0.0)
-    let drift: f32 = if g.calm { 0.0 } else { 1.0 }
+    let drift: f32 = if g.calm || g.phone.height > 0.0 { 0.0 } else { 1.0 }
     motion.retarget(mut g.look_x, g.mx * 0.055 * drift)
     motion.retarget(mut g.look_y, g.my * 0.022 * drift)
     motion.advance(mut g.look_x, motion.DRIFT.enter, dt, 0.0)
@@ -815,7 +833,7 @@ priv fn Game.ambient(mut g: Game, dt: f32) {
 
     g.dials_move(dt)
     let before = g.hover
-    g.hover = if g.held is .None && !g.dealing && !g.won && !g.down && g.hover_dial is .None && g.card is .None && g.swap is .None { g.under(0.12) } else { .None }
+    g.hover = if g.phone.height == 0.0 && g.held is .None && !g.dealing && !g.won && !g.down && g.hover_dial is .None && g.card is .None && g.swap is .None { g.under(0.12) } else { .None }
     if g.hover is .Some(i) && !(before is .Some(j) && j == i) { g.cue(SFX_HOVER, 0.35, g.leads[i].tip.x, 1.0 + 0.06 * i.to_f32()) }
     for i in 0u64..CABLES {
         let hot: f32 = if g.hover is .Some(h) && h == i { 1.0 } else if g.held is .Some(h) && h == i { 0.45 } else { 0.0 }

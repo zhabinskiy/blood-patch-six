@@ -51,12 +51,12 @@ pub fn Game.star_pose(g: Game) -> (math.Vec3, math.Quat, f32) {
     let far: f32 = 24.0
     let tall = far * std.f32.tan(FOV * 0.5)
     // Taken from the camera as it is now, so the panel's contents never drift from the panel.
-    let (eye, look) = eye_at(g.dist - g.kick.x, g.look_x.x, g.pitch + g.look_y.x)
+    let (eye, look) = eye_at(g.distance(), g.look_x.x, g.pitch + g.look_y.x)
     let ahead = look.sub(eye).normalize_or_zero()
     let side = ahead.cross(math.Vec3.Y).normalize_or_zero()
     let up = side.cross(ahead)
     let bob = if g.calm { 0.0 } else { 0.045 * std.f32.sin(b.t * 1.7) }
-    let p = eye.add(ahead.scale(far)).add(side.scale(b.x * tall * g.aspect)).add(up.scale((b.sy + b.sh * bob) * tall))
+    let p = eye.add(ahead.scale(far)).add(side.scale((b.x - g.phone.x) * tall * g.aspect)).add(up.scale((b.sy - g.phone.y + b.sh * bob) * tall))
     let pitch = g.pitch + g.look_y.x
     let k = std.f32.clamp(b.gaze.x, 0.0, 1.0)
     let going = b.show < CLIMAX && g.units[b.show].out
