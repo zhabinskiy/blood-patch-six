@@ -5,6 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
 # Blood 0.0.19 emits LLVM IR that needs Clang 20 or newer for WebAssembly.
+if [[ -z "${BLOOD_CC:-}" ]] && ! command -v clang-20 >/dev/null && command -v brew >/dev/null; then
+  BLOOD_CC="$(brew --prefix llvm)/bin/clang"
+fi
 export BLOOD_CC="${BLOOD_CC:-clang-20}" BLOOD_WASM_LD="${BLOOD_WASM_LD:-$(command -v wasm-ld-20 || command -v wasm-ld)}"
 mkdir -p dist build
 cp web/icons/* dist/

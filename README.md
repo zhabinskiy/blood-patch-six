@@ -41,8 +41,9 @@ Then visit <http://localhost:8000>.
 
 ## Change it
 
-You need Blood 0.0.19, Clang and LLD 20 or newer, and Python 3. `build.sh` looks for `clang-20`;
-set `BLOOD_CC` and `BLOOD_WASM_LD` if yours have other names.
+You need Blood 0.0.19, Clang and LLD 20 or newer, and Python 3. `build.sh` looks for `clang-20`
+and falls back to Homebrew LLVM. Set `BLOOD_CC` and `BLOOD_WASM_LD` to override the compiler
+and linker. Run `blood pkg fetch` once in a new checkout to verify the locked dependencies.
 
 ```bash
 ./build.sh
